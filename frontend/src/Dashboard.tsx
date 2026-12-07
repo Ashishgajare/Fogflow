@@ -11,15 +11,23 @@ import {
   generateTasks,
   getHealth,
   getMetrics,
+  getModeStatus,
   getNodes,
+  getRealNodes,
+  getRealMeasurements,
   getTasks,
   pauseSimulation,
   resetSimulation,
   resumeSimulation,
   startSimulation,
+  setOperatingMode,
   type Algorithm,
   type MetricsResponse,
+  type ModeStatusResponse,
   type NodeTelemetry,
+  type OperatingMode,
+  type RealComputeNode,
+  type RealMeasurement,
   type TaskRecord,
   type TaskSpecification,
   type Workload,
@@ -27,6 +35,7 @@ import {
 import SmartCityMap, { type MapAllocation } from './SmartCityMap'
 import AlgorithmComparison from './AlgorithmComparison'
 import BenchmarkPage from './BenchmarkPage'
+import RealWorldDashboard from './RealWorldDashboard'
 import {
   CITY_SENSORS,
   getCityComputeNodes,
@@ -131,6 +140,14 @@ function Dashboard({
   const [nodes, setNodes] = useState<NodeTelemetry[]>([])
   const [tasks, setTasks] = useState<TaskRecord[]>([])
   const [metrics, setMetrics] = useState<MetricsResponse | null>(null)
+  const [mode, setMode] = useState<OperatingMode | null>(null)
+  const [localTrustMode, setLocalTrustMode] = useState(false)
+  const [modeStatus, setModeStatus] = useState<ModeStatusResponse | null>(null)
+  const [adminToken, setAdminToken] = useState('')
+  const [adminTokenDraft, setAdminTokenDraft] = useState('')
+  const hasAdminAccess = localTrustMode || Boolean(adminToken.trim())
+  const [realMeasurements, setRealMeasurements] = useState<RealMeasurement[]>([])
+  const [realComputeNodes, setRealComputeNodes] = useState<RealComputeNode[]>([])
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -155,6 +172,18 @@ function Dashboard({
   const [scrollTarget, setScrollTarget] = useState('overview')
   const [scrollRequest, setScrollRequest] = useState(0)
   const busyRef = useRef(false)
+  const visibleNavigation =
+    mode === 'real'
+      ? [
+          { icon: 'grid_view', label: 'Real-World Overview', target: 'real-overview' },
+          { icon: 'sensors', label: 'Environmental Sensors', target: 'real-sensors' },
+          { icon: 'hub', label: 'Infrastructure', target: 'real-infrastructure' },
+          { icon: 'lan', label: 'Network Topology', target: 'real-network' },
+          { icon: 'schedule', label: 'Scheduling', target: 'real-scheduling' },
+          { icon: 'memory', label: 'Workers & Executions', target: 'real-workers' },
+          { icon: 'query_stats', label: 'Benchmarking', target: 'real-benchmarks' },
+        ]
+      : navigation
 
   const navigate = (item: NavigationItem) => {
     setActiveNavigation(item.label)
@@ -185,8 +214,78 @@ function Dashboard({
     setActiveNavigation('Algorithm Comparison')
   }
 
+  const applyAdminToken = () => {
+    const nextToken = adminTokenDraft.trim()
+    if (nextToken === adminToken) return
+    setAdminToken(nextToken)
+    setRealMeasurements([])
+    setRealComputeNodes([])
+    setError(null)
+    setNotice(nextToken ? 'Operator token applied in page memory.' : null)
+  }
+
   const refreshData = useCallback(
     async (signal?: AbortSignal): Promise<boolean> => {
+      if (mode === null) return false
+
+      if (mode === 'real') {
+        const [healthResult, statusResult] = await Promise.allSettled([
+          getHealth(signal),
+          getModeStatus(signal),
+        ])
+        if (signal?.aborted) return false
+        onConnectionChange(
+          healthResult.status === 'fulfilled' ? 'connected' : 'disconnected',
+        )
+        if (statusResult.status === 'fulfilled') {
+          setModeStatus(statusResult.value)
+        } else {
+          setError(
+            statusResult.reason instanceof Error
+              ? statusResult.reason.message
+              : 'Could not load real-world provider status.',
+          )
+        }
+        if (!hasAdminAccess) {
+          setRealMeasurements([])
+          setRealComputeNodes([])
+          setLoading(false)
+          return healthResult.status === 'fulfilled'
+        }
+        const [measurementsResult, nodesResult] = await Promise.allSettled([
+          getRealMeasurements(adminToken.trim(), 100, signal),
+          getRealNodes(adminToken.trim(), signal),
+        ])
+        if (signal?.aborted) return false
+        if (measurementsResult.status === 'fulfilled') {
+          setRealMeasurements(measurementsResult.value.measurements)
+        } else {
+          setError(
+            measurementsResult.reason instanceof Error
+              ? measurementsResult.reason.message
+              : 'Could not load real sensor measurements.',
+          )
+        }
+        if (nodesResult.status === 'fulfilled') {
+          setRealComputeNodes(nodesResult.value.nodes)
+        } else {
+          setError(
+            nodesResult.reason instanceof Error
+              ? nodesResult.reason.message
+              : 'Could not load registered infrastructure nodes.',
+          )
+        }
+        if (healthResult.status === 'rejected') {
+          setError(
+            healthResult.reason instanceof Error
+              ? healthResult.reason.message
+              : 'The backend health check failed.',
+          )
+        }
+        setLoading(false)
+        return healthResult.status === 'fulfilled'
+      }
+
       const [healthResult, nodesResult, tasksResult, metricsResult] =
         await Promise.allSettled([
           getHealth(signal),
@@ -242,10 +341,35 @@ function Dashboard({
       setLoading(false)
       return healthResult.status === 'fulfilled'
     },
-    [onConnectionChange],
+    [adminToken, hasAdminAccess, mode, onConnectionChange],
   )
 
   useEffect(() => {
+    const controller = new AbortController()
+    getModeStatus(controller.signal)
+      .then((status) => {
+        if (!controller.signal.aborted) {
+          setLocalTrustMode(status.local_trust_mode)
+          setMode(status.mode)
+          setModeStatus(status)
+        }
+      })
+      .catch((modeError: unknown) => {
+        if (!controller.signal.aborted) {
+          setError(
+            modeError instanceof Error
+              ? modeError.message
+              : 'Could not load the active operating mode.',
+          )
+          onConnectionChange('disconnected')
+          setLoading(false)
+        }
+      })
+    return () => controller.abort()
+  }, [onConnectionChange])
+
+  useEffect(() => {
+    if (mode === null) return
     const controller = new AbortController()
     const initialLoad = setTimeout(() => {
       void refreshData(controller.signal)
@@ -254,7 +378,7 @@ function Dashboard({
       clearTimeout(initialLoad)
       controller.abort()
     }
-  }, [refreshData])
+  }, [mode, refreshData])
 
   useEffect(() => {
     if (metrics?.state !== 'running') return
@@ -299,6 +423,55 @@ function Dashboard({
     },
     [refreshData],
   )
+
+  const changeMode = async (nextMode: OperatingMode) => {
+    if (mode === null || nextMode === mode || busyRef.current) return
+    if (!hasAdminAccess) {
+      setError('Enter and apply the operator token to change the active mode.')
+      return
+    }
+    const confirmed = window.confirm(
+      `Switch to ${nextMode === 'demo' ? 'Demo Mode' : 'Real-World Mode'}? ` +
+      'The backend will change the active data provider. Saved data is not deleted.',
+    )
+    if (!confirmed) return
+    busyRef.current = true
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const response = await setOperatingMode(nextMode, adminToken.trim())
+      setMode(response.mode)
+      setModeStatus(null)
+      setRealMeasurements([])
+      setRealComputeNodes([])
+      setNodes([])
+      setTasks([])
+      setMetrics(null)
+      setSelectedDevice(null)
+      setAllocation(null)
+      setTaskFailure(null)
+      setManualTaskOpen(false)
+      setWorkspacePage('overview')
+      setActiveNavigation(
+        response.mode === 'real' ? 'Real-World Status' : 'Overview',
+      )
+      setNotice(
+        response.mode === 'real'
+          ? 'Real-World Mode selected. No external providers are configured yet.'
+          : 'Demo Mode selected. Existing simulation data has been preserved.',
+      )
+    } catch (modeError) {
+      setError(
+        modeError instanceof Error
+          ? modeError.message
+          : 'Could not change the operating mode.',
+      )
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }
 
   const start = () =>
     runAction(async () => {
@@ -568,6 +741,63 @@ function Dashboard({
         </a>
         <div className="topbar-right">
           <span className="lab-tag"><Icon name="school" />IoTLab</span>
+          <label className="mode-selector">
+            <span className="section-label">Operating mode</span>
+            <select
+              aria-label="Operating mode"
+              value={mode ?? ''}
+              onChange={(event) =>
+                void changeMode(event.target.value as OperatingMode)
+              }
+              disabled={mode === null || busy}
+            >
+              <option value="" disabled>Loading mode…</option>
+              <option value="demo">Demo Mode</option>
+              <option value="real">Real-World Mode</option>
+            </select>
+          </label>
+          {localTrustMode ? (
+            <div className="mode-selector">
+              <span className="mode-badge mode-badge--unknown">LOCAL TRUST MODE</span>
+              <small>Administrative controls are available to local users.</small>
+            </div>
+          ) : (
+            <form
+              className="operator-token-selector"
+              onSubmit={(event) => {
+                event.preventDefault()
+                applyAdminToken()
+              }}
+            >
+              <label className="section-label" htmlFor="fogflow-operator-token">
+                Operator token
+              </label>
+              <div className="operator-token-control">
+                <input
+                  id="fogflow-operator-token"
+                  type="password"
+                  autoComplete="off"
+                  aria-label="FogFlow operator token"
+                  value={adminTokenDraft}
+                  onChange={(event) => setAdminTokenDraft(event.target.value)}
+                  placeholder="Required for mode and Real-World data"
+                />
+                <button
+                  type="submit"
+                  disabled={adminTokenDraft.trim() === adminToken}
+                >
+                  Apply
+                </button>
+              </div>
+            </form>
+          )}
+          {mode ? (
+            <span className={`mode-badge mode-badge--${mode}`}>
+              {mode === 'demo' ? 'DEMO DATA' : 'REAL-WORLD MODE'}
+            </span>
+          ) : (
+            <span className="mode-badge mode-badge--unknown">MODE UNCONFIRMED</span>
+          )}
           <ConnectionBadge state={connection} />
         </div>
       </header>
@@ -577,7 +807,7 @@ function Dashboard({
           <div className="sidebar-content">
             <p className="section-label">Telemetry Core</p>
             <nav className="navigation">
-              {navigation.map((item) => (
+              {visibleNavigation.map((item) => (
                 <button
                   type="button"
                   className={`navigation-link${activeNavigation === item.label ? ' navigation-link--active' : ''}`}
@@ -600,7 +830,32 @@ function Dashboard({
         </aside>
 
         <main className="main-content" id="overview">
-          {workspacePage === 'benchmarks' ? (
+          {mode === null ? (
+            <div className="dashboard-content">
+              <section className="workspace-heading">
+                <div>
+                  <span className="section-label">FogFlow operating mode</span>
+                  <h1>Loading mode</h1>
+                  <p>Retrieving the backend’s persisted mode selection.</p>
+                </div>
+              </section>
+            </div>
+          ) : mode === 'real' ? (
+            <RealWorldDashboard
+              key={adminToken}
+              adminToken={adminToken}
+              hasAdminAccess={hasAdminAccess}
+              status={modeStatus}
+              measurements={realMeasurements}
+              computeNodes={realComputeNodes}
+              loading={loading}
+              error={error}
+              onMeasurementsChange={setRealMeasurements}
+              onComputeNodesChange={setRealComputeNodes}
+              onStatusChange={setModeStatus}
+              onError={setError}
+            />
+          ) : workspacePage === 'benchmarks' ? (
             <BenchmarkPage
               connected={connection === 'connected'}
               loadingNodes={loading}

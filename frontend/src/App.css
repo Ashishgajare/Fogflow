@@ -123,6 +123,117 @@
   gap: 10px;
 }
 
+.mode-selector {
+  align-items: flex-start;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mode-selector select {
+  background: var(--surface-low);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  min-width: 142px;
+  padding: 5px 8px;
+}
+
+.operator-token-selector {
+  align-items: flex-start;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.operator-token-control {
+  display: flex;
+  gap: 4px;
+}
+
+.operator-token-selector input {
+  background: var(--surface-low);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  min-width: 150px;
+  padding: 5px 8px;
+}
+
+.operator-token-control button {
+  background: var(--surface-high);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  padding: 5px 8px;
+}
+
+.operator-token-control button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.mode-badge {
+  border: 1px solid rgb(78 222 163 / 28%);
+  border-radius: 5px;
+  color: var(--green);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 6px 8px;
+  white-space: nowrap;
+}
+
+.mode-badge--real {
+  border-color: rgb(255 185 95 / 32%);
+  color: var(--amber);
+}
+
+.provider-status-panel {
+  padding: 20px;
+}
+
+.provider-status-list {
+  display: grid;
+  gap: 1px;
+  list-style: none;
+  margin: 18px 0 0;
+  padding: 0;
+}
+
+.provider-status-list li {
+  align-items: center;
+  background: var(--surface-low);
+  color: var(--text-muted);
+  display: flex;
+  justify-content: space-between;
+  padding: 12px 14px;
+  text-transform: capitalize;
+}
+
+.provider-status-list li:first-child {
+  border-radius: 6px 6px 0 0;
+}
+
+.provider-status-list li:last-child {
+  border-radius: 0 0 6px 6px;
+}
+
+.provider-status-list strong {
+  color: var(--amber);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10px;
+  font-weight: 600;
+}
+
 .lab-tag {
   background: var(--surface-low);
   border: 1px solid var(--line);
@@ -2085,6 +2196,27 @@
     gap: 7px;
   }
 
+  .mode-selector select {
+    min-width: 116px;
+    padding: 5px;
+  }
+
+  .mode-selector > .section-label,
+  .operator-token-selector > .section-label {
+    font-size: 8px;
+  }
+
+  .operator-token-selector input {
+    min-width: 100px;
+    width: 100px;
+    padding: 5px;
+  }
+
+  .mode-badge {
+    font-size: 8px;
+    padding: 5px;
+  }
+
   .lab-tag {
     display: none;
   }
@@ -2243,6 +2375,21 @@
 }
 
 @media (max-width: 480px) {
+  .mode-selector select {
+    font-size: 10px;
+    min-width: 102px;
+  }
+
+  .mode-badge {
+    display: none;
+  }
+
+  .operator-token-selector input {
+    min-width: 70px;
+    width: 70px;
+    font-size: 9px;
+  }
+
   .connection-badge {
     font-size: 9px;
     padding: 5px 7px;

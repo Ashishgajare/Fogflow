@@ -517,6 +517,65 @@ class BenchmarkApiTests(unittest.TestCase):
         )
         self.assertEqual(invalid.status_code, 400)
 
+    def test_selected_algorithms_repeats_profiles_and_csv_export(self):
+        started = self.client.post(
+            "/api/benchmarks",
+            json={
+                "duration_seconds": 15,
+                "workload": "light",
+                "algorithms": ["round_robin", "least_loaded"],
+                "repeats": 2,
+                "task_requirements": {
+                    "cpu_demand": 1.5,
+                    "data_size_mb": 12,
+                    "priority": 4,
+                    "deadline_seconds": 20,
+                },
+            },
+        )
+        self.assertEqual(started.status_code, 202, started.get_json())
+        benchmark_id = started.get_json()["benchmark"]["benchmark_id"]
+        finished = self._wait_for_status(benchmark_id, "completed")
+        self.assertEqual(finished["completed_experiments"], 4)
+        self.assertEqual(finished["configuration"]["repeats"], 2)
+        self.assertEqual(
+            finished["configuration"]["algorithm_order"],
+            ["round_robin", "least_loaded"],
+        )
+
+        results = self.client.get(
+            f"/api/benchmarks/{benchmark_id}/results"
+        ).get_json()["results"]
+        self.assertEqual(
+            [(result["algorithm"], result["run_index"]) for result in results],
+            [
+                ("round_robin", 1),
+                ("least_loaded", 1),
+                ("round_robin", 2),
+                ("least_loaded", 2),
+            ],
+        )
+        persisted = self.app.extensions["fogflow_database"].get_benchmark(
+            benchmark_id, include_workload=True
+        )
+        self.assertTrue(
+            all(
+                task["cpu_demand"] == 1.5
+                and task["data_size_mb"] == 12
+                and task["priority"] == 4
+                and task["deadline_seconds"] == 20
+                for task in persisted["workload_tasks"]
+            )
+        )
+        self.assertTrue(all(result["source_mode"] == "demo" for result in results))
+        self.assertTrue(all(result["provenance"] == "SIMULATED" for result in results))
+        csv_response = self.client.get(
+            f"/api/benchmarks/{benchmark_id}/results.csv"
+        )
+        self.assertEqual(csv_response.status_code, 200)
+        self.assertIn("text/csv", csv_response.content_type)
+        self.assertIn("SIMULATED", csv_response.get_data(as_text=True))
+
     def test_results_require_a_completed_benchmark_and_missing_id_is_not_found(self):
         not_found = self.client.get("/api/benchmarks/missing")
         self.assertEqual(not_found.status_code, 404)

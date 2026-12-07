@@ -1,0 +1,26 @@
+[Unit]
+Description=FogFlow native fog worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fogflow-worker
+Group=fogflow-worker
+WorkingDirectory=/opt/fogflow/worker
+EnvironmentFile=/etc/fogflow/worker.env
+ExecStart=/opt/fogflow/worker/.venv/bin/python /opt/fogflow/worker/worker_agent.py
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=150
+KillSignal=SIGTERM
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/fogflow-worker
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

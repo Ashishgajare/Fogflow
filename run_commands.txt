@@ -1,0 +1,323 @@
+FogFlow - Windows PowerShell Run Commands
+=========================================
+
+Run all commands from the FogFlow project root:
+
+cd C:\path\to\Fogflow
+
+Initial setup
+-------------
+py -m venv backend\.venv
+backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+npm --prefix frontend install
+Copy-Item frontend\.env.example frontend\.env.local
+
+Optional Real-World infrastructure metrics
+------------------------------------------
+# Set these in the backend terminal before starting Flask.
+$env:PROMETHEUS_URL = "http://prometheus-host:9090"
+$env:PROMETHEUS_BEARER_TOKEN = ""
+$env:PROMETHEUS_NODE_EXPORTER_JOB = "node_exporter"
+$env:PROMETHEUS_WINDOWS_EXPORTER_JOB = "windows_exporter"
+$env:PROMETHEUS_CADVISOR_JOB = "cadvisor"
+$env:PROMETHEUS_FRESHNESS_SECONDS = "120"
+
+Optional Real-World network monitoring
+--------------------------------------
+# Set these in the backend terminal before starting Flask.
+# Optional source override; local Windows node registration selects and restores
+# its node ID automatically unless this setting is explicitly provided.
+$env:NETWORK_PROBE_SOURCE_NODE_ID = "fogflow-host"
+$env:NETWORK_FRESHNESS_SECONDS = "120"
+# Optional executable path if iperf3 is not on PATH.
+$env:IPERF3_PATH = "C:\Tools\iperf3\iperf3.exe"
+
+Native worker security configuration
+------------------------------------
+# Generate separate secrets in the backend terminal. Keep both private.
+$registrationSecret = py -c "import secrets; print(secrets.token_urlsafe(32))"
+$adminSecret = py -c "import secrets; print(secrets.token_urlsafe(32))"
+$env:FOGFLOW_WORKER_REGISTRATION_TOKEN = $registrationSecret
+$env:FOGFLOW_WORKER_ADMIN_TOKEN = $adminSecret
+$env:FOGFLOW_WORKER_HEARTBEAT_TIMEOUT_SECONDS = "45"
+$env:FOGFLOW_WORKER_EXECUTION_TIMEOUT_SECONDS = "120"
+$env:FOGFLOW_WORKER_RETRY_LIMIT = "1"
+# Loopback is suitable for local development. Remote workers require an HTTPS
+# reverse proxy; do not expose the Flask development server to the public internet.
+$env:FOGFLOW_BIND_HOST = "127.0.0.1"
+
+# On the destination machine, install iperf3 and start its server:
+iperf3.exe --server
+# Allow ICMP and TCP port 5201 from the FogFlow host in the destination firewall.
+# Connectivity and bandwidth tests are triggered explicitly in the Real-World UI.
+# The bandwidth action runs one 5-second test; API duration is capped at 10 seconds.
+
+Start the backend (Terminal 1)
+------------------------------
+backend\.venv\Scripts\python.exe backend\app.py
+
+Local Windows monitoring (no Windows Exporter or Prometheus)
+-------------------------------------------------------------
+# On this computer, opening the Real-World dashboard automatically registers
+# and refreshes the local Windows psutil node. No operator token is needed for
+# local monitoring. Mode changes and other operator actions remain protected.
+# To switch modes manually, use the administrator token:
+$headers = @{ Authorization = "Bearer $env:FOGFLOW_WORKER_ADMIN_TOKEN" }
+Invoke-RestMethod -Method Put -Uri "http://127.0.0.1:5000/api/mode" -Headers $headers -ContentType "application/json" -Body '{"mode":"real"}'
+# Optional token-free local refresh from this computer, while Real-World Mode
+# is active. The endpoint rejects requests from remote computers.
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/nodes/local/monitor"
+
+# psutil collects local CPU/RAM/system-drive values and persists per-interface
+# byte counters. Per-second rates appear after a second counter sample.
+# Local readings use windows_psutil provenance. Linux and remote exporter-backed
+# nodes continue to require/configure Prometheus as documented below.
+
+After both nodes are registered and Real-World Mode is active, an explicit API
+connectivity test can also be started from PowerShell:
+
+$headers = @{ Authorization = "Bearer $env:FOGFLOW_WORKER_ADMIN_TOKEN" }
+$body = @{ source_node_id = "fogflow-host"; destination_node_id = "edge-01" } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/network/links/test" -Headers $headers -ContentType "application/json" -Body $body
+
+# Explicitly trigger a bounded iperf3 measurement (requires destination iperf3 --server):
+$body = @{ source_node_id = "fogflow-host"; destination_node_id = "edge-01"; duration_seconds = 5 } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/network/bandwidth-test" -Headers $headers -ContentType "application/json" -Body $body
+
+Optional Real-World network-aware scheduling
+--------------------------------------------
+# Requires an existing Real-World task, fresh CPU/RAM telemetry, and a fresh
+# verified ping result from the configured probe source to an eligible node.
+$body = @{ algorithm = "adaptive_fog_cloud"; required_disk_mb = 0; data_size_mb = 0 } | ConvertTo-Json
+$headers = @{ Authorization = "Bearer $env:FOGFLOW_WORKER_ADMIN_TOKEN" }
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/tasks/real-task-1/schedule" -Headers $headers -ContentType "application/json" -Body $body
+
+# Read persisted decisions, candidate metrics, provenance, and explanations.
+Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/real/scheduling/decisions?limit=100"
+
+Backend URL: http://127.0.0.1:5000
+Health check: http://127.0.0.1:5000/api/health
+
+Start a local Windows worker (Terminal 3)
+-----------------------------------------
+# Before first start, register this node in Real-World infrastructure.
+$env:FOGFLOW_API_URL = "http://127.0.0.1:5000"
+$env:FOGFLOW_NODE_ID = "fogflow-host"
+$env:FOGFLOW_WORKER_ID = "fogflow-host-worker"
+$env:FOGFLOW_WORKER_REGISTRATION_TOKEN = "<paste the registration secret from Terminal 1>"
+$env:FOGFLOW_WORKER_HEARTBEAT_INTERVAL = "15"
+backend\.venv\Scripts\python.exe backend\worker_agent.py
+
+# The worker token is saved under your user profile. Stop the worker after first
+# registration, clear FOGFLOW_WORKER_REGISTRATION_TOKEN, then restart it using
+# the saved token file.
+
+Linux worker (Python 3.10+)
+---------------------------
+python3 -m pip install -r backend/requirements.txt
+export FOGFLOW_API_URL="https://fogflow.example.net"
+export FOGFLOW_NODE_ID="edge-02"
+export FOGFLOW_WORKER_ID="edge-02-worker"
+export FOGFLOW_WORKER_REGISTRATION_TOKEN="<same one-time registration secret as backend>"
+export FOGFLOW_WORKER_HEARTBEAT_INTERVAL="15"
+python3 backend/worker_agent.py
+# After enrollment, unset FOGFLOW_WORKER_REGISTRATION_TOKEN. Worker token and
+# idempotency ledger are stored under ~/.fogflow. Restrict permissions and run
+# the process as a dedicated unprivileged user.
+
+# Enter FOGFLOW_WORKER_ADMIN_TOKEN in the Real-World dashboard's operator-token
+# field before creating or scheduling a Real-World task. Worker task-control
+# requests use per-worker bearer tokens; never expose tokens over non-loopback
+# HTTP or the public internet.
+
+Start the frontend (Terminal 2)
+------------------------------
+npm --prefix frontend run dev
+
+Frontend URL: usually http://localhost:5173
+
+Build the frontend
+------------------
+npm --prefix frontend run build
+
+Lint the frontend
+-----------------
+npm --prefix frontend run lint
+
+Database status, migration, and backup
+--------------------------------------
+# Run these commands from the repository root.
+Set-Location backend
+py manage_database.py status
+# Backs up an existing database, applies additive migrations, and verifies integrity.
+py manage_database.py migrate
+py manage_database.py backup --output .\instance\backups\manual-backup.sqlite3
+Set-Location ..
+
+Telemetry retention and manual cleanup
+--------------------------------------
+# Cleanup is explicit; it does not run inside API requests or at application startup.
+# Zero disables cleanup of the corresponding measurement table.
+$env:REAL_SENSOR_RETENTION_DAYS = "180"
+$env:REAL_NETWORK_RETENTION_DAYS = "90"
+$env:TELEMETRY_CLEANUP_BATCH_SIZE = "500"
+Set-Location backend
+py manage_database.py cleanup
+# Optional one-time overrides:
+py manage_database.py cleanup --sensor-days 365 --network-days 180 --batch-size 250
+Set-Location ..
+
+Database recovery
+-----------------
+# Stop the backend and workers first. Preserve the current database, then restore a
+# verified backup using SQLite's backup API. Replace the example timestamp/path.
+Set-Location backend
+py -c "import sqlite3; src=sqlite3.connect(r'.\instance\backups\fogflow-YYYYMMDDTHHMMSSZ.sqlite3'); dst=sqlite3.connect(r'.\instance\fogflow.sqlite3'); src.backup(dst); print(dst.execute('PRAGMA integrity_check').fetchone()[0]); dst.close(); src.close()"
+Set-Location ..
+
+Native central server deployment (Linux/systemd, no Docker)
+----------------------------------------------------------
+# Build React on the central server or copy the build output from a trusted build.
+sudo apt-get update
+sudo apt-get install -y python3 python3-venv python3-pip nginx nodejs npm
+sudo useradd --system --home-dir /var/lib/fogflow --create-home --shell /usr/sbin/nologin fogflow
+sudo install -d -o fogflow -g fogflow -m 0750 /var/lib/fogflow
+sudo install -d -o root -g fogflow -m 0750 /etc/fogflow
+cd /opt/fogflow/backend
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+cd /opt/fogflow
+npm --prefix frontend ci
+npm --prefix frontend run build
+sudo install -m 0640 -o root -g fogflow deploy/linux/fogflow.env.example /etc/fogflow/fogflow.env
+# Edit the environment file; replace both backend secrets with distinct values generated by:
+python3 -c 'import secrets; print(secrets.token_urlsafe(48))'
+sudoedit /etc/fogflow/fogflow.env
+sudo install -m 0644 deploy/linux/fogflow.service /etc/systemd/system/fogflow.service
+# Edit hostname and certificate paths in the Nginx config before installing it.
+# The site is VPN/private-only by default. Keep its allow/deny rules unless an
+# authenticated access gateway protects the UI and all APIs.
+sudo install -m 0644 deploy/linux/fogflow.nginx.conf /etc/nginx/sites-available/fogflow
+sudo ln -s /etc/nginx/sites-available/fogflow /etc/nginx/sites-enabled/fogflow
+sudo nginx -t
+sudo systemctl daemon-reload
+sudo systemctl enable --now fogflow.service nginx
+curl --fail https://fogflow.example.net/api/health
+# Backend is loopback-only on port 8000; expose HTTPS via Nginx, not Flask.
+
+Windows fog node install/service
+--------------------------------
+# Run from repository root in elevated PowerShell; prompt receives the one-time registration secret.
+Set-ExecutionPolicy -Scope Process Bypass
+.\deploy\windows\install-worker.ps1
+Get-ScheduledTask -TaskName 'FogFlow Native Worker'
+Get-Content "$env:ProgramData\FogFlow\logs\worker.log" -Tail 50
+# After enrollment, remove FOGFLOW_WORKER_REGISTRATION_TOKEN from the ACL-protected worker.env.
+# This requests cooperative shutdown; active handler execution is allowed to finish.
+.\deploy\windows\stop-worker.ps1
+Start-ScheduledTask -TaskName 'FogFlow Native Worker'
+.\deploy\windows\troubleshoot-worker.ps1
+
+Linux fog node install/service
+------------------------------
+sudo bash deploy/linux/install-worker.sh
+sudo systemctl status fogflow-worker.service
+sudo journalctl -u fogflow-worker.service -f
+sudo bash deploy/linux/troubleshoot-worker.sh
+sudo systemctl restart fogflow-worker.service
+# SIGTERM requests cooperative shutdown after the current handler completes.
+sudo systemctl stop fogflow-worker.service
+# After enrollment, remove FOGFLOW_WORKER_REGISTRATION_TOKEN from /etc/fogflow/worker.env.
+
+Linux Node Exporter and Prometheus
+----------------------------------
+# Debian/Ubuntu nodes only; helper uses the native distribution package.
+sudo bash deploy/linux/install-node-exporter.sh
+curl --fail http://127.0.0.1:9100/metrics | head
+# Configure private Prometheus with deploy/prometheus/prometheus.yml as a template.
+# Replace example IPs/node IDs; register exactly the target instance value host:9100.
+# Firewall TCP 9100 to Prometheus only. Keep TCP 9090 private.
+# Windows Exporter is a distinct metric provider/job (usually TCP 9182), not Node Exporter.
+
+Production diagnostics
+----------------------
+sudo systemctl --no-pager status fogflow.service nginx
+sudo journalctl -u fogflow.service -n 100 --no-pager
+sudo systemctl --no-pager status fogflow-worker.service
+sudo journalctl -u fogflow-worker.service -n 100 --no-pager
+# Central ingress: TCP 443; backend 8000 loopback; Prometheus 9090 private;
+# exporters 9100/9182 allow-listed from Prometheus; optional MQTT/iperf ports private.
+
+Benchmarking (Demo and Real-World)
+---------------------------------
+# Demo benchmark: run matched algorithms twice against equivalent simulated workloads.
+# Ensure Demo Mode is active. The response includes benchmark_id; poll its status
+# at /api/benchmarks/<benchmark_id> until status is "completed".
+$demoBody = @{
+    duration_seconds = 15
+    workload = "light"
+    algorithms = @("round_robin", "least_loaded")
+    repeats = 2
+    task_requirements = @{
+        cpu_demand = 1.5
+        data_size_mb = 12
+        priority = 4
+        deadline_seconds = 20
+    }
+} | ConvertTo-Json -Depth 5
+$demoRun = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/benchmarks" -ContentType "application/json" -Body $demoBody
+$demoRun.benchmark
+# After completion, retrieve results or export the CSV:
+$benchmarkId = $demoRun.benchmark.benchmark_id
+Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/benchmarks/$benchmarkId/results"
+Invoke-WebRequest -Uri "http://127.0.0.1:5000/api/benchmarks/$benchmarkId/results.csv" -OutFile ".\demo-benchmark.csv"
+# These are SIMULATED results. Scheduler overhead is local wall-clock scheduler-call
+# timing; configured network latency is estimated; packet loss/bandwidth/RAM are not measured.
+
+# Real-World report: this does not launch tasks. Select task IDs already present in
+# /api/real/executions with terminal states (COMPLETED, FAILED, TIMED_OUT, CANCELLED).
+# Reports require Real-World Mode, actual worker execution records, and operator auth.
+$env:FOGFLOW_WORKER_ADMIN_TOKEN = "<operator token configured on backend>"
+$headers = @{ Authorization = "Bearer $env:FOGFLOW_WORKER_ADMIN_TOKEN" }
+Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/real/executions" -Headers $headers
+$realBody = @{
+    name = "Observed worker executions"
+    task_ids = @("real-task-1", "real-task-2")
+} | ConvertTo-Json -Depth 4
+$realRun = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/benchmarks" -Headers $headers -ContentType "application/json" -Body $realBody
+$experimentId = $realRun.experiment.experiment_id
+Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/real/benchmarks/$experimentId" -Headers $headers
+Invoke-WebRequest -Uri "http://127.0.0.1:5000/api/real/benchmarks/$experimentId/results.csv" -Headers $headers -OutFile ".\real-benchmark.csv"
+# Observational tasks may use different workloads and infrastructure conditions:
+# do not interpret this report as a controlled algorithm ranking. Missing metrics
+# stay blank/unavailable. Scheduling overhead is not recorded for these executions.
+
+Run backend regression tests
+----------------------------
+Set-Location backend
+py -m unittest discover -s tests
+Set-Location ..
+
+Final audit checks
+------------------
+# From the repository root. Tests use temporary databases/controlled fixtures.
+Set-Location backend
+py -m unittest discover -s tests
+Set-Location ..
+npm --prefix frontend run build
+npm --prefix frontend run lint
+
+# Parse Windows deployment scripts without running/installing them:
+Get-ChildItem deploy\windows -Filter *.ps1 -Recurse | ForEach-Object {
+    $tokens = $null
+    $errors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile(
+        $_.FullName, [ref]$tokens, [ref]$errors
+    ) | Out-Null
+    if ($errors.Count -gt 0) { $errors }
+}
+
+# Do not point destructive migration/cleanup tests at the installed database.
+# Use an SQLite backup copy in a temporary directory for migration/rerun checks.
+# Never run `manage_database.py cleanup` as part of a read-only audit.
+Set-Location ..

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   getBenchmarkResults,
   getBenchmarks,
+  getBenchmarkCsvUrl,
   type BenchmarkRecord,
   type BenchmarkResult,
 } from './api'
@@ -17,6 +18,9 @@ type MetricKey =
   | 'deadline_misses'
   | 'cloud_offloading_rate_percent'
   | 'makespan_seconds'
+  | 'success_rate_percent'
+  | 'scheduling_overhead_ms'
+  | 'average_network_latency_ms'
 
 type Direction = 'higher' | 'lower' | 'informational'
 
@@ -45,6 +49,9 @@ const METRICS: MetricDefinition[] = [
   { key: 'deadline_misses', label: 'Deadline misses', unit: 'tasks', direction: 'lower', decimals: 0 },
   { key: 'cloud_offloading_rate_percent', label: 'Cloud offloading rate', unit: '% of generated tasks', direction: 'lower' },
   { key: 'makespan_seconds', label: 'Makespan', unit: 's', direction: 'lower' },
+  { key: 'success_rate_percent', label: 'Success rate', unit: '%', direction: 'higher' },
+  { key: 'scheduling_overhead_ms', label: 'Scheduling overhead', unit: 'ms', direction: 'lower' },
+  { key: 'average_network_latency_ms', label: 'Configured network latency', unit: 'ms', direction: 'lower' },
 ]
 
 const SCORE_METRICS: MetricKey[] = [
@@ -58,6 +65,76 @@ const SCORE_METRICS: MetricKey[] = [
 ]
 
 const seriesColors = ['#22d3ee', '#4edea3', '#ffb95f', '#a78bfa', '#77a9ff']
+
+function averageRepeatedResults(results: BenchmarkResult[]): BenchmarkResult[] {
+  const grouped = new Map<BenchmarkResult['algorithm'], BenchmarkResult[]>()
+  for (const result of results) {
+    const group = grouped.get(result.algorithm) ?? []
+    group.push(result)
+    grouped.set(result.algorithm, group)
+  }
+  const numericKeys: Array<keyof BenchmarkResult> = [
+    'task_count',
+    'completed_count',
+    'failed_count',
+    'success_rate_percent',
+    'failure_rate_percent',
+    'deadline_misses',
+    'average_response_time_ms',
+    'median_response_time_ms',
+    'minimum_response_time_ms',
+    'maximum_response_time_ms',
+    'throughput_tasks_per_second',
+    'average_node_utilization_percent',
+    'load_imbalance_percent',
+    'cloud_offloading_rate_percent',
+    'makespan_seconds',
+    'scheduling_overhead_ms',
+    'average_network_latency_ms',
+  ]
+  return [...grouped.values()].map((repetitions) => {
+    const aggregated = { ...repetitions[0], run_index: repetitions.length }
+    for (const key of numericKeys) {
+      const values = repetitions.flatMap((result) => {
+        const value = result[key]
+        return typeof value === 'number' && Number.isFinite(value) ? [value] : []
+      })
+      Object.assign(aggregated, {
+        [key]: values.length
+          ? values.reduce((sum, value) => sum + value, 0) / values.length
+          : null,
+      })
+    }
+    const nodeIds = new Set(
+      repetitions.flatMap((result) => Object.keys(result.node_utilization_percent)),
+    )
+    aggregated.node_utilization_percent = Object.fromEntries(
+      [...nodeIds].map((nodeId) => {
+        const values = repetitions.flatMap((result) => {
+          const value = result.node_utilization_percent[nodeId]
+          return typeof value === 'number' && Number.isFinite(value) ? [value] : []
+        })
+        return [
+          nodeId,
+          values.length
+            ? values.reduce((sum, value) => sum + value, 0) / values.length
+            : null,
+        ]
+      }),
+    )
+    aggregated.node_task_counts = Object.fromEntries(
+      [...nodeIds].map((nodeId) => [
+        nodeId,
+        repetitions.reduce(
+          (sum, result) => sum + (result.node_task_counts?.[nodeId] ?? 0),
+          0,
+        ) / repetitions.length,
+      ]),
+    )
+    aggregated.task_outcomes = []
+    return aggregated
+  })
+}
 
 function formatValue(
   value: number | null,
@@ -330,10 +407,14 @@ function AlgorithmComparison({
     return () => controller.abort()
   }, [selectedId, selectedRun?.status])
 
-  const results =
+  const persistedResults =
     loadedComparison?.benchmarkId === selectedId
       ? loadedComparison.results
       : null
+  const results = useMemo(
+    () => (persistedResults ? averageRepeatedResults(persistedResults) : null),
+    [persistedResults],
+  )
   const configuration =
     loadedComparison?.benchmarkId === selectedId
       ? loadedComparison.configuration
@@ -348,10 +429,12 @@ function AlgorithmComparison({
       <section className="workspace-heading">
         <div>
           <span className="section-label">Algorithm comparison</span>
-          <h1>Measured Benchmark Results</h1>
+          <h1>SIMULATED Benchmark Results</h1>
           <p>
-            All charts and rankings below are loaded from persisted Flask
-            benchmark results. No sample or placeholder measurements are used.
+            Simulation results are loaded from SQLite. Completion time and node
+            utilization are simulated; scheduling overhead is measured on the
+            benchmark process, configured network latency is an estimate, and
+            packet loss, bandwidth, and RAM utilization are not measured here.
           </p>
         </div>
         <div className="comparison-actions">
@@ -372,6 +455,14 @@ function AlgorithmComparison({
             </span>
             Benchmark lab
           </button>
+          {selectedId && selectedRun?.status === 'completed' && (
+            <a
+              className="control-button control-button--secondary"
+              href={getBenchmarkCsvUrl(selectedId)}
+            >
+              Export CSV
+            </a>
+          )}
         </div>
       </section>
 
@@ -394,7 +485,8 @@ function AlgorithmComparison({
           {selectedRun && (
             <span className={`benchmark-status benchmark-status--${selectedRun.status}`}>
               {selectedRun.completed_experiments}/
-              {selectedRun.configuration.algorithm_order.length} · {selectedRun.status}
+              {selectedRun.configuration.algorithm_order.length *
+                (selectedRun.configuration.repeats ?? 1)} · {selectedRun.status}
             </span>
           )}
         </section>
@@ -483,8 +575,8 @@ function AlgorithmComparison({
             <SummaryCard
               icon="checklist"
               label="Completed experiments"
-              value={`${selectedRun.completed_experiments} / ${configuration.algorithm_order.length}`}
-              note="all schedulers used the same arrivals"
+              value={`${selectedRun.completed_experiments} / ${configuration.algorithm_order.length * (configuration.repeats ?? 1)}`}
+              note={`${configuration.repeats ?? 1} repeat(s) per algorithm; same arrivals per repeat`}
             />
             <SummaryCard
               icon="hub"
@@ -576,6 +668,59 @@ function AlgorithmComparison({
                 { key: 'makespan_seconds', label: 'Makespan', color: seriesColors[4] },
               ]}
             />
+            <GroupedBarChart
+              title="Scheduling overhead"
+              description="Measured wall-clock time spent calling the existing scheduler during this benchmark process"
+              results={results}
+              unit="ms"
+              series={[
+                { key: 'scheduling_overhead_ms', label: 'Scheduler calls', color: seriesColors[2] },
+              ]}
+            />
+            <GroupedBarChart
+              title="Configured network latency"
+              description="Estimated from Demo node configuration; not a live network measurement"
+              results={results}
+              unit="ms"
+              series={[
+                { key: 'average_network_latency_ms', label: 'Configured latency', color: seriesColors[4] },
+              ]}
+            />
+          </section>
+
+          <section className="panel metric-table-panel">
+            <div className="panel-heading">
+              <div>
+                <h2>Task assignment by node</h2>
+                <p>Mean assigned-task counts across matched repetitions; these are simulation results.</p>
+              </div>
+            </div>
+            <div className="table-wrap comparison-table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Algorithm</th>
+                    {configuration.node_configs.map((node) => (
+                      <th key={node.id}>{node.name}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {results.map((result) => (
+                    <tr key={result.algorithm}>
+                      <th scope="row">{result.algorithm_label}</th>
+                      {configuration.node_configs.map((node) => (
+                        <td key={node.id}>
+                          {result.node_task_counts?.[node.id]?.toLocaleString(undefined, {
+                            maximumFractionDigits: 1,
+                          }) ?? '—'}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </section>
 
           <section className="panel metric-table-panel">

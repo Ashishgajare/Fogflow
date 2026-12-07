@@ -1,0 +1,715 @@
+.real-world-heading {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.real-status-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.real-status-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+  padding: 16px;
+}
+
+.real-status-card > strong {
+  color: var(--text);
+  font-size: 19px;
+}
+
+.real-status-card small,
+.real-station-details p,
+.real-readings-table small {
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.real-advanced-config {
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  margin-top: 16px;
+  padding: 12px;
+}
+
+.real-advanced-config > summary {
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.real-advanced-config[open] > summary {
+  margin-bottom: 12px;
+}
+
+.real-advanced-content {
+  display: grid;
+  gap: 12px;
+}
+
+.real-remote-status-grid {
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+.real-local-status-heading {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.real-local-metrics {
+  display: grid;
+  gap: 10px 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.real-local-metrics > span {
+  color: var(--text-muted);
+  display: grid;
+  font-size: 10px;
+  gap: 3px;
+}
+
+.real-local-metrics strong {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.real-local-metrics small {
+  font-size: 9px;
+}
+
+.real-remote-caption {
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.5;
+  margin: 0;
+}
+
+.real-state,
+.real-freshness {
+  color: var(--amber) !important;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10px !important;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.real-state--connected,
+.real-freshness--fresh {
+  color: var(--green) !important;
+}
+
+.real-state--error,
+.real-freshness--stale {
+  color: #ff858b !important;
+}
+
+.real-map-panel,
+.real-readings-panel,
+.real-task-panel,
+.real-execution-panel,
+.real-infrastructure-panel {
+  padding: 16px;
+}
+
+.real-execution-panel {
+  margin-top: 16px;
+}
+
+.real-benchmark-panel {
+  margin-top: 16px;
+  padding: 16px;
+}
+
+.real-benchmark-create,
+.real-benchmark-history {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.real-benchmark-create > label,
+.real-benchmark-history > label {
+  display: grid;
+  gap: 5px;
+}
+
+.real-benchmark-create input:not([type="checkbox"]),
+.real-benchmark-history select {
+  background: var(--surface-lowest);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--text);
+  font: inherit;
+  min-height: 34px;
+  padding: 6px 9px;
+}
+
+.real-benchmark-task-picker {
+  display: grid;
+  gap: 8px;
+}
+
+.real-benchmark-task-picker > label {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.real-benchmark-report-heading {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+  margin-top: 18px;
+}
+
+.real-benchmark-report-heading small,
+.real-benchmark-table small {
+  color: var(--text-muted);
+  display: block;
+  font-size: 9px;
+  line-height: 1.5;
+  margin-top: 4px;
+}
+
+.real-benchmark-caveat {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.real-benchmark-table {
+  min-width: 1200px;
+}
+
+.real-benchmark-snapshot {
+  margin-top: 12px;
+}
+
+.real-benchmark-snapshot pre {
+  background: var(--surface-lowest);
+  border-radius: 4px;
+  color: var(--text-muted);
+  max-height: 400px;
+  overflow: auto;
+  padding: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.real-execution-panel .panel-heading {
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.real-worker-table,
+.real-execution-table {
+  margin-top: 12px;
+  min-width: 1000px;
+}
+
+.real-worker-table td small,
+.real-execution-table td small {
+  color: var(--text-muted);
+  display: block;
+  font-size: 9px;
+  line-height: 1.5;
+  margin-top: 4px;
+}
+
+.real-infrastructure-panel .panel-heading {
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.real-infrastructure-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.real-network-panel {
+  padding: 16px;
+}
+
+.real-network-panel .panel-heading {
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.real-network-controls {
+  align-items: end;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(160px, 1fr) minmax(180px, 1.4fr) auto auto;
+  margin-top: 16px;
+}
+
+.real-network-controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.real-network-controls label > span {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.real-network-controls input,
+.real-network-controls select {
+  background: var(--surface-lowest);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--text);
+  font: inherit;
+  min-height: 34px;
+  min-width: 0;
+  padding: 6px 9px;
+}
+
+.real-network-subheading {
+  color: var(--text);
+  font-size: 13px;
+  margin: 20px 0 0;
+}
+
+.real-node-form {
+  align-items: end;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: 16px;
+}
+
+.real-node-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.real-node-form label > span {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.real-node-form input,
+.real-node-form select {
+  background: var(--surface-lowest);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--text);
+  font: inherit;
+  min-height: 34px;
+  min-width: 0;
+  padding: 6px 9px;
+}
+
+.real-node-form button {
+  justify-self: start;
+}
+
+@media (max-width: 720px) {
+  .real-status-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .real-local-status-card {
+    grid-column: 1 / -1;
+  }
+
+  .real-node-form {
+    grid-template-columns: 1fr;
+  }
+}
+
+.real-node-table {
+  min-width: 1780px;
+}
+
+.real-network-table {
+  min-width: 900px;
+}
+
+.real-submitted-task-table {
+  min-width: 1120px;
+}
+
+.real-scheduling-history-table {
+  min-width: 1280px;
+}
+
+.real-scheduling-history-table details,
+.real-execution-table details,
+.real-node-table details {
+  margin-top: 6px;
+}
+
+.real-scheduling-history-table pre,
+.real-execution-table pre,
+.real-node-table pre {
+  background: var(--surface-lowest);
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-size: 9px;
+  max-height: 220px;
+  max-width: 520px;
+  overflow: auto;
+  padding: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.real-node-table td strong {
+  font-size: 11px;
+}
+
+.real-availability {
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  display: inline-block;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 9px;
+  font-weight: 700;
+  padding: 4px 6px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.real-availability--online {
+  border-color: rgb(72 214 151 / 40%);
+  color: var(--green);
+}
+
+.real-availability--offline {
+  border-color: rgb(255 133 139 / 42%);
+  color: #ff858b;
+}
+
+.real-availability--unknown,
+.real-muted {
+  color: var(--text-muted);
+}
+
+.real-telemetry-status {
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  display: inline-block;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 4px 6px;
+}
+
+.real-telemetry-status--live {
+  color: var(--green);
+}
+
+.real-telemetry-status--stale,
+.real-telemetry-status--offline {
+  color: #ff858b;
+}
+
+.real-telemetry-status--unknown {
+  color: var(--amber);
+}
+
+.real-node-warning {
+  color: #ffb95f !important;
+}
+
+.real-node-caption {
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.6;
+  margin: 12px 0 0;
+}
+
+.real-node-caption code,
+.real-empty-state code {
+  color: var(--cyan);
+  font-family: "JetBrains Mono", monospace;
+}
+
+.real-parameter-filter,
+.real-task-panel .settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.real-admin-token-notice {
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--text-muted);
+  margin: 0;
+  padding: 12px 14px;
+}
+
+.real-parameter-filter > span,
+.real-task-panel .settings-field > label {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.real-parameter-filter select,
+.real-task-panel select {
+  background: var(--surface-lowest);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--text);
+  font: inherit;
+  min-height: 32px;
+  padding: 6px 9px;
+}
+
+.real-map {
+  height: 390px;
+  margin-top: 14px;
+  overflow: hidden;
+  position: relative;
+}
+
+.real-map-canvas {
+  height: 100%;
+  width: 100%;
+}
+
+.real-map-caption {
+  background: rgb(8 14 29 / 86%);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  bottom: 12px;
+  color: var(--cyan);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 9px;
+  left: 12px;
+  padding: 6px 8px;
+  pointer-events: none;
+  position: absolute;
+}
+
+.real-station-marker {
+  align-items: center;
+  background: rgb(34 211 238 / 18%);
+  border: 2px solid #22d3ee;
+  border-radius: 50%;
+  cursor: pointer;
+  display: flex;
+  height: 24px;
+  justify-content: center;
+  padding: 0;
+  width: 24px;
+}
+
+.real-station-marker span {
+  background: #8aebff;
+  border-radius: 50%;
+  height: 7px;
+  width: 7px;
+}
+
+.real-station-marker--selected {
+  background: rgb(255 185 95 / 30%);
+  border-color: var(--amber);
+  box-shadow: 0 0 0 5px rgb(255 185 95 / 14%);
+}
+
+.real-empty-state {
+  align-items: center;
+  background: var(--surface-low);
+  border: 1px dashed var(--line-strong);
+  border-radius: 6px;
+  color: var(--text-muted);
+  display: flex;
+  justify-content: center;
+  line-height: 1.6;
+  margin-top: 14px;
+  min-height: 120px;
+  padding: 20px;
+  text-align: center;
+}
+
+.real-station-details {
+  align-items: flex-start;
+  border-top: 1px solid var(--line);
+  display: flex;
+  justify-content: space-between;
+  margin-top: 14px;
+  padding-top: 14px;
+}
+
+.real-station-details h3 {
+  color: var(--text);
+  font-size: 14px;
+  margin: 6px 0 0;
+}
+
+.real-station-details p {
+  margin: 4px 0 0;
+}
+
+.real-readings-panel .panel-heading {
+  justify-content: space-between;
+}
+
+.real-table-scroll {
+  margin-top: 12px;
+  overflow-x: auto;
+}
+
+.real-readings-table {
+  border-collapse: collapse;
+  min-width: 820px;
+  width: 100%;
+}
+
+.real-readings-table th,
+.real-readings-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 10px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.real-readings-table th {
+  color: var(--text-dim);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 9px;
+  text-transform: uppercase;
+}
+
+.real-readings-table td {
+  color: var(--text);
+  font-size: 11px;
+}
+
+.real-readings-table td strong,
+.real-readings-table td small {
+  display: block;
+}
+
+.real-readings-table td small {
+  margin-top: 3px;
+}
+
+.real-task-button {
+  background: rgb(138 235 255 / 8%);
+  border: 1px solid rgb(138 235 255 / 26%);
+  border-radius: 4px;
+  color: var(--cyan);
+  cursor: pointer;
+  font: inherit;
+  padding: 6px 8px;
+  white-space: nowrap;
+}
+
+.real-task-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.real-created-task {
+  background: var(--surface-low);
+  border-left: 2px solid var(--cyan-bright);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 14px;
+  padding: 11px;
+}
+
+.real-created-task strong {
+  color: var(--cyan);
+}
+
+.real-created-task span,
+.real-created-task small {
+  color: var(--text-muted);
+}
+
+.real-scheduler-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-width: 360px;
+}
+
+.real-scheduler-field > span {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.real-scheduler-field select {
+  background: var(--surface-lowest);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--text);
+  font: inherit;
+  min-height: 34px;
+  padding: 6px 9px;
+}
+
+.real-scheduling-result {
+  border-left: 2px solid var(--cyan-bright);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+  padding: 4px 10px;
+}
+
+.real-scheduling-result strong {
+  color: var(--cyan);
+}
+
+.real-scheduling-result small {
+  line-height: 1.5;
+}
+
+@media (max-width: 720px) {
+  .real-world-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .real-status-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .real-map {
+    height: 320px;
+  }
+
+  .real-map-panel,
+  .real-readings-panel,
+  .real-task-panel,
+  .real-infrastructure-panel,
+  .real-network-panel {
+    padding: 12px;
+  }
+
+  .real-node-form,
+  .real-network-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

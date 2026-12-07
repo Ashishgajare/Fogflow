@@ -1,0 +1,29 @@
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: node_exporter
+    honor_labels: true
+    static_configs:
+      # Use the exact target value as the node's registered node_exporter_instance.
+      # Add one target per Linux node; Prometheus uses host:port as the instance label.
+      - targets:
+          - "192.168.10.21:9100"
+        labels:
+          fogflow_node_id: edge-linux-01
+      - targets:
+          - "192.168.10.22:9100"
+        labels:
+          fogflow_node_id: edge-linux-02
+
+  # Windows Exporter has a separate metric mapping in FogFlow.
+  # This is intentionally a separate job and is not a Node Exporter alias.
+  - job_name: windows_exporter
+    honor_labels: true
+    static_configs:
+      - targets:
+          - "192.168.10.31:9182"
+        labels:
+          fogflow_node_id: edge-windows-01

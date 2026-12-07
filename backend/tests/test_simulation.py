@@ -400,6 +400,8 @@ class SimulationEngineTests(unittest.TestCase):
 
 
 class SimulationApiTests(unittest.TestCase):
+    admin_token = "test-admin-token-0123456789abcdef"
+
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.app = create_app(
@@ -407,12 +409,26 @@ class SimulationApiTests(unittest.TestCase):
                 "TESTING": True,
                 "DATABASE": str(Path(self.temp_dir.name) / "api.sqlite3"),
                 "BACKGROUND_SIMULATION": False,
+                "FOGFLOW_WORKER_ADMIN_TOKEN": self.admin_token,
             }
         )
         self.client = self.app.test_client()
+        self.client.environ_base["HTTP_AUTHORIZATION"] = (
+            "Bearer " + self.admin_token
+        )
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+    def test_database_environment_override_supports_external_service_storage(self):
+        database_path = str(Path(self.temp_dir.name) / "service.sqlite3")
+        with patch.dict("os.environ", {"FOGFLOW_DATABASE": database_path}):
+            configured_app = create_app({"BACKGROUND_SIMULATION": False})
+
+        self.assertEqual(
+            configured_app.extensions["fogflow_database"].database_path,
+            database_path,
+        )
 
     def test_health_endpoint_and_cors_are_preserved(self):
         response = self.client.get(
@@ -424,6 +440,123 @@ class SimulationApiTests(unittest.TestCase):
             response.headers["Access-Control-Allow-Origin"],
             "http://localhost:5173",
         )
+
+    def test_mode_defaults_to_demo_and_reports_real_integrations_unconfigured(self):
+        self.assertEqual(
+            self.client.get("/api/mode").get_json(),
+            {"mode": "demo", "status": "active"},
+        )
+
+        changed = self.client.put("/api/mode", json={"mode": "real"})
+        self.assertEqual(changed.status_code, 200)
+        self.assertEqual(
+            changed.get_json(),
+            {"mode": "real", "status": "active"},
+        )
+        status = self.client.get("/api/mode/status")
+        self.assertEqual(status.status_code, 200)
+        status_body = status.get_json()
+        self.assertEqual(status_body["mode"], "real")
+        self.assertEqual(status_body["status"], "active")
+        self.assertEqual(status_body["provider"], "real_world")
+        self.assertTrue(
+            all(
+                integration_status == "not_configured"
+                for integration_status in status_body["integrations"].values()
+            )
+        )
+
+    def test_mode_switch_and_real_world_reads_require_operator_authentication(self):
+        unauthorized_switch = self.client.put(
+            "/api/mode",
+            headers={"Authorization": ""},
+            json={"mode": "real"},
+        )
+        self.assertEqual(unauthorized_switch.status_code, 401)
+        self.assertEqual(self.client.get("/api/mode").get_json()["mode"], "demo")
+
+        authorized_switch = self.client.put(
+            "/api/mode",
+            json={"mode": "real"},
+        )
+        self.assertEqual(authorized_switch.status_code, 200)
+
+        protected_reads = (
+            "/api/real/sensors/measurements",
+            "/api/real/nodes",
+            "/api/real/network/links",
+            "/api/real/network/interfaces",
+        )
+        for path in protected_reads:
+            with self.subTest(path=path):
+                unauthorized = self.client.get(
+                    path, headers={"Authorization": ""}
+                )
+                self.assertEqual(unauthorized.status_code, 401)
+                self.assertEqual(self.client.get(path).status_code, 200)
+
+    def test_real_mode_blocks_demo_data_and_switching_back_preserves_it(self):
+        created = self.client.post(
+            "/api/tasks/generate", json={"tasks": [TASK]}
+        ).get_json()["tasks"][0]
+
+        self.assertEqual(
+            self.client.put("/api/mode", json={"mode": "real"}).status_code,
+            200,
+        )
+        self.assertEqual(self.client.get("/api/health").status_code, 200)
+        for path in ("/api/nodes", "/api/tasks", "/api/metrics", "/api/benchmarks"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 409)
+                self.assertIn("Demo Mode", response.get_json()["error"]["message"])
+        for path, payload in (
+            ("/api/tasks/generate", {"tasks": [TASK]}),
+            ("/api/simulation/start", {"workload": "light"}),
+            ("/api/benchmarks", {"duration_seconds": 15, "workload": "light"}),
+        ):
+            with self.subTest(path=path):
+                response = self.client.post(path, json=payload)
+                self.assertEqual(response.status_code, 409)
+                self.assertIn("Demo Mode", response.get_json()["error"]["message"])
+
+        self.assertEqual(
+            self.client.put("/api/mode", json={"mode": "demo"}).status_code,
+            200,
+        )
+        tasks = self.client.get("/api/tasks").get_json()["tasks"]
+        self.assertEqual([task["task_id"] for task in tasks], [created["task_id"]])
+
+    def test_mode_selection_persists_across_app_restart(self):
+        database_path = str(Path(self.temp_dir.name) / "api.sqlite3")
+        self.assertEqual(
+            self.client.put("/api/mode", json={"mode": "real"}).status_code,
+            200,
+        )
+
+        restarted_app = create_app(
+            {
+                "TESTING": True,
+                "DATABASE": database_path,
+                "BACKGROUND_SIMULATION": False,
+            }
+        )
+
+        self.assertEqual(
+            restarted_app.test_client().get("/api/mode").get_json(),
+            {"mode": "real", "status": "active"},
+        )
+
+    def test_mode_endpoint_rejects_invalid_or_extra_fields(self):
+        for payload in (
+            {"mode": "REAL"},
+            {"mode": "demo", "unexpected": True},
+            {"mode": 1},
+        ):
+            with self.subTest(payload=payload):
+                response = self.client.put("/api/mode", json=payload)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("error", response.get_json())
 
     def test_nodes_tasks_and_metrics_endpoints_return_json(self):
         self.assertEqual(self.client.get("/api/nodes").status_code, 200)

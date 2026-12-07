@@ -61,6 +61,7 @@ def prepare_workload(
     workload: str,
     *,
     manual_tasks_per_minute: int | None = None,
+    task_requirements: dict[str, Any] | None = None,
     epoch: datetime | None = None,
 ) -> list[dict[str, Any]]:
     if (
@@ -77,6 +78,7 @@ def prepare_workload(
         rate = workload_arrival_rate(workload, manual_tasks_per_minute)
     except ValueError as exc:
         raise SimulationError(str(exc)) from exc
+    checked_requirements = validate_task_requirements(task_requirements)
 
     start = epoch or datetime(2000, 1, 1, tzinfo=timezone.utc)
     task_count = int(math.floor(duration_seconds * rate + 1e-12))
@@ -84,15 +86,54 @@ def prepare_workload(
     for index in range(task_count):
         arrival_clock = (index + 1) / rate
         template = TASK_TEMPLATES[index % len(TASK_TEMPLATES)]
-        definitions.append(
-            {
+        definition = {
                 "task_id": f"benchmark-task-{index + 1:06d}",
                 **template,
                 "arrival_clock": arrival_clock,
                 "arrival_time": simulation_iso_time(start, arrival_clock),
             }
-        )
+        definition.update(checked_requirements)
+        definitions.append(definition)
     return definitions
+
+
+def validate_task_requirements(
+    requirements: Any,
+) -> dict[str, Any]:
+    if requirements is None:
+        return {}
+    allowed = {"cpu_demand", "data_size_mb", "priority", "deadline_seconds"}
+    if not isinstance(requirements, dict) or set(requirements) - allowed:
+        raise SimulationError(
+            "task_requirements may contain cpu_demand, data_size_mb, priority, "
+            "and deadline_seconds only."
+        )
+    checked: dict[str, Any] = {}
+    for field in ("cpu_demand", "data_size_mb", "deadline_seconds"):
+        if field not in requirements:
+            continue
+        value = requirements[field]
+        minimum = 0.1 if field == "cpu_demand" else 0
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < minimum
+        ):
+            raise SimulationError(f"task_requirements.{field} is invalid.")
+        if field == "deadline_seconds" and value == 0:
+            raise SimulationError("task_requirements.deadline_seconds must be positive.")
+        checked[field] = float(value)
+    if "priority" in requirements:
+        priority = requirements["priority"]
+        if (
+            isinstance(priority, bool)
+            or not isinstance(priority, int)
+            or not 1 <= priority <= 5
+        ):
+            raise SimulationError("task_requirements.priority must be an integer from 1 to 5.")
+        checked["priority"] = priority
+    return checked
 
 
 def _new_task(definition: dict[str, Any]) -> Task:
@@ -288,6 +329,7 @@ def run_experiment(
     last_progress = -1.0
     busy_seconds = {node.node_id: 0.0 for node in nodes}
     completed: list[Task] = []
+    scheduling_overhead_ns = 0
 
     while True:
         if cancellation is not None and cancellation.is_set():
@@ -403,6 +445,7 @@ def run_experiment(
             if algorithm == "min_min":
                 pending_batch.append(task)
             else:
+                scheduling_started_ns = time.perf_counter_ns()
                 round_robin_offset = _schedule_individual(
                     algorithm,
                     task,
@@ -413,12 +456,15 @@ def run_experiment(
                     round_robin_offset,
                     scheduler_state,
                 )
+                scheduling_overhead_ns += time.perf_counter_ns() - scheduling_started_ns
             next_definition = next(definitions, None)
 
         if algorithm == "min_min" and pending_batch and (
             now + 1e-12 >= next_min_min_batch or next_definition is None
         ):
+            scheduling_started_ns = time.perf_counter_ns()
             _schedule_min_min_batch(pending_batch, nodes, tasks, now)
+            scheduling_overhead_ns += time.perf_counter_ns() - scheduling_started_ns
             pending_batch = []
             while next_min_min_batch <= now + 1e-12:
                 next_min_min_batch += MIN_MIN_BATCH_SECONDS
@@ -522,14 +568,42 @@ def run_experiment(
         for task in task_records
     )
     completed_response_times = [float(value) for value in response_times]
+    assigned_counts = {node.node_id: 0 for node in nodes}
+    assigned_latencies: list[float] = []
+    for task in task_records:
+        if task.assigned_node_id is None:
+            continue
+        assigned_counts[task.assigned_node_id] += 1
+        assigned_node = next(
+            (node for node in nodes if node.node_id == task.assigned_node_id),
+            None,
+        )
+        if assigned_node is not None:
+            assigned_latencies.append(float(assigned_node.network_latency_ms))
+    success_rate = completed_count / task_count * 100.0 if task_count else None
+    failed_rate = failed_count / task_count * 100.0 if task_count else None
 
     return {
+        "source_mode": "demo",
+        "provenance": "SIMULATED",
+        "metric_classifications": {
+            "completion_time": "SIMULATED",
+            "task_success_failure": "SIMULATED",
+            "node_utilization": "SIMULATED",
+            "network_latency": "ESTIMATED_FROM_DEMO_NODE_CONFIGURATION",
+            "packet_loss": "NOT_MEASURED",
+            "bandwidth": "NOT_MEASURED",
+            "scheduling_overhead": "MEASURED_BENCHMARK_PROCESS_WALL_TIME",
+            "ram_utilization": "NOT_MEASURED",
+        },
         "algorithm": algorithm,
         "algorithm_label": ALGORITHM_LABELS[algorithm],
         "duration_seconds": duration_seconds,
         "task_count": task_count,
         "completed_count": completed_count,
         "failed_count": failed_count,
+        "success_rate_percent": success_rate,
+        "failure_rate_percent": failed_rate,
         "deadline_misses": deadline_misses,
         "average_response_time_ms": (
             statistics.fmean(completed_response_times)
@@ -541,6 +615,12 @@ def run_experiment(
             if completed_response_times
             else None
         ),
+        "minimum_response_time_ms": (
+            min(completed_response_times) if completed_response_times else None
+        ),
+        "maximum_response_time_ms": (
+            max(completed_response_times) if completed_response_times else None
+        ),
         "throughput_tasks_per_second": completed_count / duration_seconds,
         "average_node_utilization_percent": average_utilization,
         "load_imbalance_percent": load_imbalance,
@@ -548,6 +628,13 @@ def run_experiment(
             cloud_count / task_count * 100.0 if task_count else None
         ),
         "makespan_seconds": makespan,
+        "scheduling_overhead_ms": scheduling_overhead_ns / 1_000_000,
+        "average_network_latency_ms": (
+            statistics.fmean(assigned_latencies) if assigned_latencies else None
+        ),
+        "packet_loss_percent": None,
+        "bandwidth_mbps": None,
+        "node_task_counts": assigned_counts,
         "node_utilization_percent": node_utilization,
         "task_outcomes": [
             {
@@ -600,6 +687,10 @@ class BenchmarkManager:
         duration_seconds: int,
         workload: str,
         manual_tasks_per_minute: int | None = None,
+        *,
+        algorithms: list[str] | None = None,
+        repeats: int = 1,
+        task_requirements: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if (
             isinstance(duration_seconds, bool)
@@ -615,6 +706,26 @@ class BenchmarkManager:
             workload_arrival_rate(workload, manual_tasks_per_minute)
         except ValueError as exc:
             raise SimulationError(str(exc)) from exc
+        if (
+            isinstance(repeats, bool)
+            or not isinstance(repeats, int)
+            or not 1 <= repeats <= 10
+        ):
+            raise SimulationError("repeats must be an integer from 1 to 10.")
+        selected_algorithms = (
+            list(BENCHMARK_ALGORITHMS) if algorithms is None else algorithms
+        )
+        if (
+            not isinstance(selected_algorithms, list)
+            or not 1 <= len(selected_algorithms) <= len(BENCHMARK_ALGORITHMS)
+            or any(not isinstance(algorithm, str) for algorithm in selected_algorithms)
+            or len(set(selected_algorithms)) != len(selected_algorithms)
+            or any(algorithm not in BENCHMARK_ALGORITHMS for algorithm in selected_algorithms)
+        ):
+            raise SimulationError(
+                "algorithms must contain unique supported scheduler IDs."
+            )
+        checked_requirements = validate_task_requirements(task_requirements)
         with self._lock:
             if self._active_id is not None:
                 active = self.database.get_benchmark(self._active_id)
@@ -626,6 +737,7 @@ class BenchmarkManager:
                 duration_seconds,
                 workload,
                 manual_tasks_per_minute=manual_tasks_per_minute,
+                task_requirements=checked_requirements,
             )
             node_configs = [dict(config) for config in self.node_configs]
             configuration = {
@@ -633,7 +745,9 @@ class BenchmarkManager:
                 "workload": workload,
                 "manual_tasks_per_minute": manual_tasks_per_minute,
                 "task_count": len(task_definitions),
-                "algorithm_order": list(BENCHMARK_ALGORITHMS),
+                "algorithm_order": selected_algorithms,
+                "repeats": repeats,
+                "task_requirements": checked_requirements,
                 "adaptive_weights": self.weights,
                 "failure_model": fault_model_configuration(
                     uuid.UUID(benchmark_id).int & 0xFFFFFFFF
@@ -662,6 +776,8 @@ class BenchmarkManager:
                     node_configs,
                     cancellation,
                     uuid.UUID(benchmark_id).int & 0xFFFFFFFF,
+                    selected_algorithms,
+                    repeats,
                 ),
                 name=f"fogflow-benchmark-{benchmark_id[:8]}",
                 daemon=True,
@@ -710,11 +826,16 @@ class BenchmarkManager:
         saved_results = record["results"]
         saved_order = record["configuration"].get("algorithm_order")
         saved_algorithms = [result["algorithm"] for result in saved_results]
+        expected_algorithms = (
+            saved_order * record["configuration"].get("repeats", 1)
+            if isinstance(saved_order, list)
+            else saved_order
+        )
         if (
             record["result_count"] != len(saved_results)
             or (
-                isinstance(saved_order, list)
-                and saved_algorithms != saved_order
+                isinstance(expected_algorithms, list)
+                and saved_algorithms != expected_algorithms
             )
         ):
             raise SimulationError(
@@ -762,19 +883,24 @@ class BenchmarkManager:
         node_configs: list[dict[str, Any]],
         cancellation: threading.Event,
         failure_seed: int,
+        algorithms: list[str],
+        repeats: int,
     ) -> None:
         started_at = time.monotonic()
         results: list[dict[str, Any]] = []
+        total_experiments = len(algorithms) * repeats
         try:
-            for index, algorithm in enumerate(BENCHMARK_ALGORITHMS):
+            for index in range(total_experiments):
                 if cancellation.is_set():
                     raise BenchmarkCancelled("Benchmark cancellation was requested.")
+                repeat_index = index // len(algorithms)
+                algorithm = algorithms[index % len(algorithms)]
                 self._write_progress(
                     benchmark_id,
                     started_at,
                     current_algorithm=algorithm,
                     completed_experiments=index,
-                    progress_percent=index / len(BENCHMARK_ALGORITHMS) * 100.0,
+                    progress_percent=index / total_experiments * 100.0,
                     simulated_seconds=0.0,
                     results=results,
                 )
@@ -789,7 +915,7 @@ class BenchmarkManager:
                     )
                     percent = (
                         index + fraction
-                    ) / len(BENCHMARK_ALGORITHMS) * 100.0
+                    ) / total_experiments * 100.0
                     self._write_progress(
                         benchmark_id,
                         started_at,
@@ -806,23 +932,24 @@ class BenchmarkManager:
                     node_configs,
                     self.weights,
                     duration_seconds,
-                    failure_seed=failure_seed,
+                    failure_seed=(failure_seed + repeat_index) & 0xFFFFFFFF,
                     cancellation=cancellation,
                     progress=report_progress,
                 )
                 if cancellation.is_set():
                     raise BenchmarkCancelled("Benchmark cancellation was requested.")
+                result["run_index"] = repeat_index + 1
                 results.append(result)
                 self._write_progress(
                     benchmark_id,
                     started_at,
                     current_algorithm=(
-                        BENCHMARK_ALGORITHMS[index + 1]
-                        if index + 1 < len(BENCHMARK_ALGORITHMS)
+                        algorithms[(index + 1) % len(algorithms)]
+                        if index + 1 < total_experiments
                         else None
                     ),
                     completed_experiments=index + 1,
-                    progress_percent=(index + 1) / len(BENCHMARK_ALGORITHMS) * 100.0,
+                    progress_percent=(index + 1) / total_experiments * 100.0,
                     simulated_seconds=float(duration_seconds),
                     results=results,
                 )
@@ -830,7 +957,7 @@ class BenchmarkManager:
                 benchmark_id,
                 started_at,
                 current_algorithm=None,
-                completed_experiments=len(BENCHMARK_ALGORITHMS),
+                completed_experiments=total_experiments,
                 progress_percent=100.0,
                 simulated_seconds=float(duration_seconds),
                 results=results,
@@ -842,7 +969,7 @@ class BenchmarkManager:
                 started_at,
                 current_algorithm=None,
                 completed_experiments=len(results),
-                progress_percent=len(results) / len(BENCHMARK_ALGORITHMS) * 100.0,
+                progress_percent=len(results) / total_experiments * 100.0,
                 simulated_seconds=0.0,
                 results=results,
                 status="cancelled",
@@ -855,7 +982,7 @@ class BenchmarkManager:
                 started_at,
                 current_algorithm=None,
                 completed_experiments=len(results),
-                progress_percent=len(results) / len(BENCHMARK_ALGORITHMS) * 100.0,
+                progress_percent=len(results) / total_experiments * 100.0,
                 simulated_seconds=0.0,
                 results=results,
                 status="failed",

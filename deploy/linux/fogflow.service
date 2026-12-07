@@ -1,0 +1,26 @@
+[Unit]
+Description=FogFlow Flask API and simulation service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fogflow
+Group=fogflow
+WorkingDirectory=/opt/fogflow/backend
+EnvironmentFile=/etc/fogflow/fogflow.env
+ExecStart=/opt/fogflow/backend/.venv/bin/gunicorn --bind 127.0.0.1:8000 --worker-class gthread --workers 1 --threads 4 --timeout 120 --access-logfile - --error-logfile - app:app
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/fogflow
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

@@ -43,6 +43,7 @@ const algorithmGroups: Array<{
     algorithms: ['fuzzy_logic', 'topsis', 'ant_colony', 'particle_swarm'],
   },
 ]
+const ALL_BENCHMARK_ALGORITHMS = algorithmGroups.flatMap((group) => group.algorithms)
 const MANUAL_TASKS_PER_MINUTE_MAX = 10_000
 
 interface BenchmarkPageProps {
@@ -93,6 +94,14 @@ function BenchmarkPage({
   const [duration, setDuration] = useState(60)
   const [workload, setWorkload] = useState<Workload>('normal')
   const [manualTasksPerMinute, setManualTasksPerMinute] = useState(1200)
+  const [selectedAlgorithms, setSelectedAlgorithms] = useState<BenchmarkAlgorithm[]>(
+    ALL_BENCHMARK_ALGORITHMS,
+  )
+  const [repeats, setRepeats] = useState(1)
+  const [cpuDemand, setCpuDemand] = useState('')
+  const [dataSizeMb, setDataSizeMb] = useState('')
+  const [priority, setPriority] = useState('')
+  const [deadlineSeconds, setDeadlineSeconds] = useState('')
   const [history, setHistory] = useState<BenchmarkRecord[]>([])
   const [benchmark, setBenchmark] = useState<BenchmarkRecord | null>(null)
   const [busy, setBusy] = useState(false)
@@ -117,6 +126,19 @@ function BenchmarkPage({
     Number.isInteger(manualTasksPerMinute) &&
     manualTasksPerMinute >= 1 &&
     manualTasksPerMinute <= MANUAL_TASKS_PER_MINUTE_MAX
+  const validResourceValue = (value: string, minimum: number) =>
+    value === '' ||
+    (Number.isFinite(Number(value)) && Number(value) >= minimum)
+  const validConfiguration =
+    selectedAlgorithms.length > 0 &&
+    Number.isInteger(repeats) &&
+    repeats >= 1 &&
+    repeats <= 10 &&
+    validResourceValue(cpuDemand, 0.1) &&
+    validResourceValue(dataSizeMb, 0) &&
+    (priority === '' ||
+      (Number.isInteger(Number(priority)) && Number(priority) >= 1 && Number(priority) <= 5)) &&
+    validResourceValue(deadlineSeconds, 0.001)
 
   const fetchHistory = useCallback(async (signal?: AbortSignal) => {
     const response = await getBenchmarks(signal)
@@ -208,6 +230,18 @@ function BenchmarkPage({
         duration,
         workload,
         workload === 'manual' ? manualTasksPerMinute : undefined,
+        {
+          algorithms: selectedAlgorithms,
+          repeats,
+          task_requirements: {
+            ...(cpuDemand ? { cpu_demand: Number(cpuDemand) } : {}),
+            ...(dataSizeMb ? { data_size_mb: Number(dataSizeMb) } : {}),
+            ...(priority ? { priority: Number(priority) } : {}),
+            ...(deadlineSeconds
+              ? { deadline_seconds: Number(deadlineSeconds) }
+              : {}),
+          },
+        },
       )
       setBenchmark(response.benchmark)
       setShowProgress(true)
@@ -276,8 +310,8 @@ function BenchmarkPage({
             <span className="section-label">Experiments · Benchmark lab</span>
             <h1>Benchmark &amp; Compare Algorithms</h1>
             <p>
-              Run nine schedulers against the same deterministic task arrivals
-              and equivalent fresh node configurations.
+              Run selected existing schedulers against identical deterministic
+              task arrivals and equivalent fresh node configurations.
             </p>
           </div>
           <span className="future-tag">Isolated experiments · SQLite saved</span>
@@ -289,9 +323,9 @@ function BenchmarkPage({
             <h2>Prepare a controlled workload</h2>
             <p>
               Task definitions and arrival times are generated once, then
-              replayed across two groups: Group 1 includes the current four
-              schedulers, and Group 2 adds Fuzzy Logic, TOPSIS, ACO, and PSO.
-              Min-Min remains as a benchmark-only baseline.
+              replayed across selected schedulers. Min-Min remains as a
+              benchmark-only baseline. Repeated runs replay one workload and
+              share an outage seed within each repetition.
             </p>
             <p>
               Simulated node outages use an independent exponential schedule
@@ -355,11 +389,73 @@ function BenchmarkPage({
                 <small>Enter a whole number from 1 to 10,000.</small>
               </label>
             )}
+            <label>
+              <span className="section-label">Repeated runs per algorithm</span>
+              <input
+                type="number"
+                min="1"
+                max="10"
+                step="1"
+                value={repeats}
+                onChange={(event) => setRepeats(Number(event.target.value))}
+                disabled={busy || benchmarkRunning}
+              />
+              <small>1–10 matched repetitions</small>
+            </label>
+            <label>
+              <span className="section-label">CPU demand override · cores</span>
+              <input
+                type="number"
+                min="0.1"
+                step="any"
+                value={cpuDemand}
+                onChange={(event) => setCpuDemand(event.target.value)}
+                disabled={busy || benchmarkRunning}
+                placeholder="Use task templates"
+              />
+            </label>
+            <label>
+              <span className="section-label">Data size override · MB</span>
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={dataSizeMb}
+                onChange={(event) => setDataSizeMb(event.target.value)}
+                disabled={busy || benchmarkRunning}
+                placeholder="Use task templates"
+              />
+            </label>
+            <label>
+              <span className="section-label">Priority override · 1–5</span>
+              <input
+                type="number"
+                min="1"
+                max="5"
+                step="1"
+                value={priority}
+                onChange={(event) => setPriority(event.target.value)}
+                disabled={busy || benchmarkRunning}
+                placeholder="Use task templates"
+              />
+            </label>
+            <label>
+              <span className="section-label">Deadline override · seconds</span>
+              <input
+                type="number"
+                min="0.001"
+                step="any"
+                value={deadlineSeconds}
+                onChange={(event) => setDeadlineSeconds(event.target.value)}
+                disabled={busy || benchmarkRunning}
+                placeholder="Use task templates"
+              />
+            </label>
             <button
               type="button"
               className="control-button control-button--generate benchmark-run-button"
               onClick={() => void run()}
-              disabled={busy || !connected || benchmarkRunning || (workload === 'manual' && !validManualRate)}
+              disabled={busy || !connected || benchmarkRunning || (workload === 'manual' && !validManualRate) || !validConfiguration}
             >
               <span className="material-symbols-outlined" aria-hidden="true">
                 science
@@ -376,13 +472,26 @@ function BenchmarkPage({
           </p>
         )}
 
-        <section className="benchmark-algorithm-grid" aria-label="Algorithms in this benchmark">
+        <section className="benchmark-algorithm-grid" aria-label="Select algorithms for this benchmark">
           {algorithmGroups.map((group) => (
             <div className="benchmark-algorithm-group" key={group.label}>
               <h2 className="section-label">{group.label}</h2>
               <div className="benchmark-algorithm-group-list">
                 {group.algorithms.map((key) => (
                   <article className="panel benchmark-algorithm-card" key={key}>
+                    <input
+                      type="checkbox"
+                      aria-label={`Include ${algorithmNames[key]}`}
+                      checked={selectedAlgorithms.includes(key)}
+                      disabled={busy || benchmarkRunning}
+                      onChange={(event) =>
+                        setSelectedAlgorithms((current) =>
+                          event.target.checked
+                            ? [...current, key]
+                            : current.filter((algorithm) => algorithm !== key),
+                        )
+                      }
+                    />
                     <span className="benchmark-algorithm-index">
                       {String(
                         [...group.algorithms].indexOf(key) + 1,
@@ -407,7 +516,7 @@ function BenchmarkPage({
               </span>
               <div>
                 <h2>Previous benchmark runs</h2>
-                <p>Completed comparisons and interrupted runs saved in SQLite</p>
+                <p>Simulated comparisons and interrupted runs saved in SQLite</p>
               </div>
             </div>
             <span className="panel-count">{history.length} saved</span>
