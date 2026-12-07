@@ -23,13 +23,9 @@ class RealWorldSchedulingTests(unittest.TestCase):
                 "PROMETHEUS_URL": None,
                 "NETWORK_PROBE_SOURCE_NODE_ID": "source",
                 "FOGFLOW_WORKER_REGISTRATION_TOKEN": "test-registration-secret-0123456789",
-                "FOGFLOW_WORKER_ADMIN_TOKEN": "test-admin-token-0123456789abcdef",
             }
         )
         self.client = self.app.test_client()
-        self.client.environ_base["HTTP_AUTHORIZATION"] = (
-            "Bearer test-admin-token-0123456789abcdef"
-        )
         self.database = self.app.extensions["fogflow_database"]
         self.infrastructure = self.app.extensions["fogflow_infrastructure"]
         self.network_monitor = self.app.extensions["fogflow_network_monitor"]
@@ -222,6 +218,9 @@ class RealWorldSchedulingTests(unittest.TestCase):
             item for item in decision["candidates"] if item["node_id"] == "edge-a"
         )
         self.assertEqual(selected["network_provenance"], "linux_ping")
+        self.assertEqual(selected["execution_type"], "remote")
+        self.assertTrue(selected["network_eligibility_required"])
+        self.assertEqual(selected["network_eligibility_status"], "LIVE")
         self.assertEqual(selected["measured_network_latency_ms"], 35)
         self.assertAlmostEqual(selected["projected_utilization_percent"], 15)
         self.assertEqual(decision["requirements"]["memory_mb"], 128)
@@ -249,7 +248,10 @@ class RealWorldSchedulingTests(unittest.TestCase):
         self._register_node(
             "no-telemetry", "No telemetry", "192.0.2.4:9100"
         )
+        self._register_node("edge-c", "Edge C", "192.0.2.5:9100")
+        self._register_worker("edge-c")
         self._save_link("no-telemetry")
+        self._save_node_metrics("edge-c")
 
         decision = self.scheduler.schedule(
             self.task["task_id"],
@@ -261,10 +263,12 @@ class RealWorldSchedulingTests(unittest.TestCase):
         network_by_node = {
             row["node_id"]: row["network"] for row in decision["input_metrics"]
         }
-        self.assertEqual(network_by_node["edge-a"]["status"], "UNKNOWN")
+        self.assertEqual(network_by_node["edge-a"]["status"], "STALE")
         self.assertEqual(network_by_node["edge-b"]["status"], "UNKNOWN")
-        self.assertIn("network status is UNKNOWN", decision["excluded_nodes"]["edge-a"])
+        self.assertEqual(network_by_node["edge-c"]["status"], "UNKNOWN")
+        self.assertIn("network status is STALE", decision["excluded_nodes"]["edge-a"])
         self.assertIn("network status is UNKNOWN", decision["excluded_nodes"]["edge-b"])
+        self.assertIn("network status is UNKNOWN", decision["excluded_nodes"]["edge-c"])
         self.assertIn("telemetry is UNKNOWN", decision["excluded_nodes"]["no-telemetry"])
         node_inputs = {
             row["node_id"]: row for row in decision["input_metrics"]
@@ -307,6 +311,16 @@ class RealWorldSchedulingTests(unittest.TestCase):
         )
         self.assertEqual(rejected["status"], "rejected")
         self.assertIn("fresh measured bandwidth", rejected["excluded_nodes"]["edge-b"])
+        edge_a_input = next(
+            item
+            for item in rejected["input_metrics"]
+            if item["node_id"] == "edge-a"
+        )
+        self.assertEqual(edge_a_input["network"]["bandwidth_status"], "STALE")
+        self.assertEqual(
+            edge_a_input["network"]["eligibility_status"],
+            "STALE",
+        )
 
         self._save_link("edge-b", latency_ms=10, packet_loss=0, bandwidth_mbps=100)
         scheduled = self.scheduler.schedule(
@@ -331,13 +345,121 @@ class RealWorldSchedulingTests(unittest.TestCase):
             self.assertEqual(decision["status"], "scheduled")
             self.assertIn(decision["selected_node_id"], {"edge-a", "edge-b"})
 
+    def test_single_node_local_task_does_not_require_or_create_a_self_link(self):
+        self.assertTrue(self.infrastructure.remove_node("edge-a"))
+        self.assertTrue(self.infrastructure.remove_node("edge-b"))
+        self._register_worker("source")
+        self._save_node_metrics("source")
+
+        self.assertEqual(
+            [node["node_id"] for node in self.infrastructure.list_nodes()["nodes"]],
+            ["source"],
+        )
+        decision = self.scheduler.schedule(self.task["task_id"], "least_loaded")
+        local_input = next(
+            item
+            for item in decision["input_metrics"]
+            if item["node_id"] == "source"
+        )
+        persisted = self.database.list_real_scheduling_decisions(
+            task_id=self.task["task_id"]
+        )[0]
+
+        self.assertEqual(decision["status"], "scheduled")
+        self.assertEqual(decision["selected_node_id"], "source")
+        self.assertEqual(local_input["execution_type"], "local")
+        self.assertFalse(local_input["network_eligibility_required"])
+        self.assertEqual(local_input["network"]["status"], "NOT_REQUIRED")
+        self.assertIsNone(local_input["network"]["latency_ms"])
+        self.assertIsNone(local_input["network"]["packet_loss_percent"])
+        self.assertIsNone(local_input["network"]["bandwidth_mbps"])
+        self.assertIn("network eligibility NOT_REQUIRED", decision["explanation"])
+        self.assertEqual(
+            persisted["requirements"]["execution"],
+            {
+                "type": "local",
+                "network_eligibility_required": False,
+                "network_eligibility_status": "NOT_REQUIRED",
+            },
+        )
+        self.assertEqual(decision["candidates"][0]["execution_type"], "local")
+        self.assertIsNone(
+            decision["candidates"][0]["effective_network_latency_ms"]
+        )
+        self.assertFalse(
+            any(
+                link["source_node_id"] == link["destination_node_id"]
+                for link in self.network_monitor.list_links()["links"]
+            )
+        )
+
+    def test_local_task_with_declared_network_transfer_requires_verified_link(self):
+        self._register_worker("source")
+        self._save_node_metrics("source")
+
+        decision = self.scheduler.schedule(
+            self.task["task_id"],
+            "least_loaded",
+            data_size_mb=1,
+        )
+
+        local_input = next(
+            item
+            for item in decision["input_metrics"]
+            if item["node_id"] == "source"
+        )
+        self.assertEqual(decision["status"], "rejected")
+        self.assertEqual(local_input["execution_type"], "local")
+        self.assertTrue(local_input["network_eligibility_required"])
+        self.assertEqual(local_input["network"]["status"], "UNKNOWN")
+        self.assertIn(
+            "network transfer is required",
+            decision["excluded_nodes"]["source"],
+        )
+        self.assertIn("self-links are not used", decision["excluded_nodes"]["source"])
+        self.assertIsNone(local_input["network"]["latency_ms"])
+
+    def test_local_resource_constraints_remain_enforced_without_network_link(self):
+        self._register_worker("source")
+        self._save_node_metrics("source", cpu_percent=100)
+
+        cpu_decision = self.scheduler.schedule(
+            self.task["task_id"], "least_loaded"
+        )
+        self.assertEqual(cpu_decision["status"], "rejected")
+        self.assertIn("capacity exceeded", cpu_decision["excluded_nodes"]["source"])
+
+        self._save_node_metrics("source", cpu_percent=20, available_memory=1)
+        memory_decision = self.scheduler.schedule(
+            self.task["task_id"], "least_loaded"
+        )
+        self.assertEqual(memory_decision["status"], "rejected")
+        self.assertIn(
+            "insufficient available RAM",
+            memory_decision["excluded_nodes"]["source"],
+        )
+
+    def test_local_candidate_requires_registered_worker_with_fresh_heartbeat(self):
+        self._save_node_metrics("source")
+        missing = self.scheduler.schedule(self.task["task_id"], "least_loaded")
+        self.assertIn("NOT_REGISTERED", missing["excluded_nodes"]["source"])
+
+        self._register_worker("source")
+        stale_time = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+        with self.database.connection() as connection:
+            connection.execute(
+                "UPDATE real_workers SET heartbeat_at = ? WHERE worker_id = ?",
+                (stale_time, "worker-source"),
+            )
+        stale = self.scheduler.schedule(self.task["task_id"], "least_loaded")
+        self.assertIn("OFFLINE", stale["excluded_nodes"]["source"])
+
     def test_decision_is_persisted_with_inputs_and_updates_real_task(self):
         self._save_node_metrics("edge-a")
         self._save_link("edge-a")
 
         response = self.client.post(
             f"/api/real/tasks/{self.task['task_id']}/schedule",
-            headers={"Authorization": "Bearer test-admin-token-0123456789abcdef"},
             json={"algorithm": "adaptive_fog_cloud"},
         )
 
@@ -352,10 +474,7 @@ class RealWorldSchedulingTests(unittest.TestCase):
         self.assertEqual(task["assigned_node_id"], "edge-a")
         self.assertEqual(task["scheduling_decision_id"], body["decision_id"])
 
-    def test_local_trust_creates_and_schedules_real_task_without_admin_token(self):
-        self.app.config.update(
-            FOGFLOW_LOCAL_TRUST_MODE=True, FOGFLOW_WORKER_ADMIN_TOKEN=None
-        )
+    def test_real_task_can_be_created_and_scheduled_without_operator_auth(self):
         client = self.app.test_client()
         self._save_node_metrics("edge-a")
         self._save_link("edge-a")

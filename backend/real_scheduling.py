@@ -108,33 +108,70 @@ class RealWorldScheduler:
             link["destination_node_id"]: link
             for link in network_links
             if link["source_node_id"] == probe_source_id
+            and link["destination_node_id"] != probe_source_id
         }
 
         for metrics in normalized_nodes:
             node_id = metrics["node_id"]
+            execution_type = "local" if node_id == probe_source_id else "remote"
+            network_required = execution_type == "remote" or data_size_mb > 0
             link = links_by_destination.get(node_id)
             metrics["network"] = self._normalized_network(link)
-            rejection = self._eligibility_error(metrics, link, memory_demand_mb)
+            metrics["execution_type"] = execution_type
+            metrics["network_eligibility_required"] = network_required
+            if not network_required:
+                metrics["network"]["status"] = "NOT_REQUIRED"
+                metrics["network"]["eligibility_status"] = "NOT_REQUIRED"
+                metrics["network"]["eligibility_required"] = False
+            else:
+                metrics["network"]["eligibility_required"] = True
+                metrics["network"]["eligibility_status"] = metrics["network"][
+                    "status"
+                ]
+                if (
+                    data_size_mb > 0
+                    and metrics["network"]["eligibility_status"] == "LIVE"
+                    and metrics["network"]["bandwidth_status"] != "LIVE"
+                ):
+                    metrics["network"]["eligibility_status"] = metrics["network"][
+                        "bandwidth_status"
+                    ]
+            rejection = self._eligibility_error(
+                metrics, link, memory_demand_mb, network_required=network_required
+            )
             if rejection is not None:
                 excluded[node_id] = rejection
                 input_records.append(metrics)
                 continue
 
-            measured_latency = link["latency_ms"]
-            packet_loss = link.get("packet_loss_percent")
-            bandwidth = link.get("bandwidth_mbps")
-            effective_latency = self._effective_latency_ms(
-                measured_latency,
-                packet_loss,
-                bandwidth,
-                data_size_mb,
-            )
-            metrics["network"]["effective_latency_ms"] = effective_latency
-            metrics["network"]["effective_latency_method"] = (
-                "ping_rtt"
-                + (" + expected_retransmission_factor" if packet_loss is not None else "")
-                + (" + measured_payload_transfer_time" if bandwidth is not None else "")
-            )
+            if network_required:
+                measured_latency = link["latency_ms"]
+                packet_loss = link.get("packet_loss_percent")
+                bandwidth = link.get("bandwidth_mbps")
+                effective_latency = self._effective_latency_ms(
+                    measured_latency,
+                    packet_loss,
+                    bandwidth,
+                    data_size_mb,
+                )
+                metrics["network"]["effective_latency_ms"] = effective_latency
+                metrics["network"]["effective_latency_method"] = (
+                    "ping_rtt"
+                    + (
+                        " + expected_retransmission_factor"
+                        if packet_loss is not None
+                        else ""
+                    )
+                    + (
+                        " + measured_payload_transfer_time"
+                        if bandwidth is not None
+                        else ""
+                    )
+                )
+            else:
+                effective_latency = 0.0
+                metrics["network"]["effective_latency_ms"] = None
+                metrics["network"]["effective_latency_method"] = "not_required"
             core_count = metrics["cpu_cores"]
             cpu_load_cores = core_count * metrics["cpu_utilization_percent"] / 100
             load_task_id = f"observed-load-{node_id}"
@@ -189,16 +226,32 @@ class RealWorldScheduler:
                 self.round_robin_offset += 1
             selected_node_id = selection.node.node_id
             chosen = input_by_node[selected_node_id]
+            if chosen["network_eligibility_required"]:
+                network_explanation = (
+                    f"a fresh verified {chosen['network']['provenance']} link"
+                )
+                network_measurement_explanation = (
+                    f"Measured link RTT was {chosen['network']['latency_ms']:g} ms; "
+                    f"packet loss is "
+                    f"{self._value_text(chosen['network']['packet_loss_percent'])}; "
+                    f"bandwidth is "
+                    f"{self._value_text(chosen['network']['bandwidth_mbps'])} Mbps."
+                )
+            else:
+                network_explanation = (
+                    "network eligibility NOT_REQUIRED for local execution "
+                    "(no inter-node transfer required)"
+                )
+                network_measurement_explanation = (
+                    "No inter-node network measurements were used."
+                )
             explanation = (
                 f"{explanation} Real telemetry eligibility passed: node availability, "
-                f"fresh CPU/RAM, task memory requirement, and a fresh verified "
-                f"{chosen['network']['provenance']} link. "
+                f"fresh CPU/RAM, task memory requirement, and {network_explanation}. "
                 f"CPU was {chosen['cpu_utilization_percent']:.1f}% of "
                 f"{chosen['cpu_cores']:g} cores; memory available was "
                 f"{chosen['memory_available_bytes']} bytes. "
-                f"Measured link RTT was {chosen['network']['latency_ms']:g} ms; "
-                f"packet loss is {self._value_text(chosen['network']['packet_loss_percent'])}; "
-                f"bandwidth is {self._value_text(chosen['network']['bandwidth_mbps'])} Mbps. "
+                f"{network_measurement_explanation} "
                 f"Disk available is {self._value_text(chosen['disk_available_bytes'])} bytes."
             )
         else:
@@ -225,6 +278,19 @@ class RealWorldScheduler:
                 "deadline_seconds": deadline_seconds,
                 "resource_profile_provenance": task_requirements.get("method"),
                 "calibration_status": task_requirements.get("calibration_status"),
+                "execution": (
+                    {
+                        "type": chosen["execution_type"],
+                        "network_eligibility_required": chosen[
+                            "network_eligibility_required"
+                        ],
+                        "network_eligibility_status": chosen["network"][
+                            "eligibility_status"
+                        ],
+                    }
+                    if selected_node_id is not None
+                    else None
+                ),
             },
             "input_metrics": input_records,
             "excluded_nodes": excluded,
@@ -321,7 +387,15 @@ class RealWorldScheduler:
             and link.get("packet_loss_percent") is not None
         )
         return {
-            "status": "LIVE" if verified else "UNKNOWN",
+            "status": (
+                "LIVE"
+                if verified
+                else (
+                    link.get("telemetry_status")
+                    if link.get("telemetry_status") in {"STALE", "OFFLINE"}
+                    else "UNKNOWN"
+                )
+            ),
             "latency_ms": link.get("latency_ms"),
             "packet_loss_percent": link.get("packet_loss_percent"),
             "bandwidth_mbps": link.get("bandwidth_mbps"),
@@ -332,7 +406,11 @@ class RealWorldScheduler:
                     link.get("bandwidth_mbps")
                 )
                 and link.get("bandwidth_mbps") > 0
-                else "UNKNOWN"
+                else (
+                    "STALE"
+                    if link.get("bandwidth_status") == "STALE"
+                    else "UNKNOWN"
+                )
             ),
             "timestamp_utc": link.get("timestamp_utc"),
             "provenance": link.get("provenance"),
@@ -343,6 +421,8 @@ class RealWorldScheduler:
         metrics: dict[str, Any],
         link: dict[str, Any] | None,
         memory_demand_mb: float,
+        *,
+        network_required: bool,
     ) -> str | None:
         if metrics["telemetry_status"] != "LIVE":
             return (
@@ -409,6 +489,9 @@ class RealWorldScheduler:
                     f"insufficient available disk for task "
                     f"({metrics['disk_available_bytes']} bytes available)"
                 )
+        if not network_required:
+            return None
+
         network = metrics["network"]
         if (
             link is None
@@ -417,8 +500,16 @@ class RealWorldScheduler:
             or network["latency_ms"] is None
             or network["packet_loss_percent"] is None
         ):
+            if (
+                metrics["execution_type"] == "local"
+                and metrics["network_payload_mb"] > 0
+            ):
+                return (
+                    "network transfer is required, but no verified inter-node "
+                    "link is available for local execution; self-links are not used"
+                )
             return (
-                "network status is UNKNOWN or stale; a fresh verified ping with "
+                f"network status is {network['status']}; a fresh verified ping with "
                 "measured latency and packet loss is required"
             )
         if (
@@ -442,8 +533,8 @@ class RealWorldScheduler:
             )
         ):
             return (
-                "network status is UNKNOWN for this payload; fresh measured "
-                "bandwidth is required"
+                f"network status is {network['bandwidth_status']} for this payload; "
+                "fresh measured bandwidth is required"
             )
         if (
             network["packet_loss_percent"] is not None
@@ -482,9 +573,18 @@ class RealWorldScheduler:
     ) -> dict[str, Any]:
         return {
             "node_id": candidate.node.node_id,
+            "execution_type": metrics["execution_type"],
+            "network_eligibility_required": metrics[
+                "network_eligibility_required"
+            ],
+            "network_eligibility_status": metrics["network"][
+                "eligibility_status"
+            ],
             "projected_utilization_percent": candidate.projected_utilization,
             "measured_network_latency_ms": metrics["network"]["latency_ms"],
-            "effective_network_latency_ms": candidate.node.network_latency_ms,
+            "effective_network_latency_ms": metrics["network"][
+                "effective_latency_ms"
+            ],
             "packet_loss_percent": metrics["network"]["packet_loss_percent"],
             "bandwidth_mbps": metrics["network"]["bandwidth_mbps"],
             "estimated_response_time_ms": candidate.response_time_ms,
