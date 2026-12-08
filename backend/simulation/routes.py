@@ -1,5 +1,6 @@
 import csv
 import io
+import json
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any
@@ -17,6 +18,7 @@ from simulation.benchmark_reporting import (
 from simulation.engine import SimulationEngine, SimulationError, _number
 from simulation.models import WORKLOAD_NAMES
 from simulation.scheduler import ALGORITHMS, ALGORITHM_LABELS, SchedulingError
+from simulation.virtual_fog_benchmark import VirtualFogBenchmarkManager
 from simulation.virtual_fog_lab import VirtualFogLab
 
 
@@ -88,6 +90,10 @@ def _worker_service():
 
 def _virtual_fog_lab() -> VirtualFogLab:
     return current_app.extensions["fogflow_virtual_fog_lab"]
+
+
+def _virtual_fog_benchmarks() -> VirtualFogBenchmarkManager:
+    return current_app.extensions["fogflow_virtual_fog_benchmarks"]
 
 
 def _json_object() -> dict[str, Any]:
@@ -236,6 +242,10 @@ def run_virtual_fog_experiment():
         "random_seed",
         "processing_repetitions",
         "concurrent_tasks",
+        "engine",
+        "scheduling_mode",
+        "adaptive_objective",
+        "fault_injections",
     }
     if "algorithms" not in body or set(body) - allowed:
         raise SimulationError("Provide algorithms and optional repetition, task, resource, and failure settings.")
@@ -251,6 +261,10 @@ def run_virtual_fog_experiment():
         random_seed=body.get("random_seed"),
         processing_repetitions=body.get("processing_repetitions", 1),
         concurrent_tasks=body.get("concurrent_tasks", 1),
+        engine=body.get("engine", "python"),
+        scheduling_mode=body.get("scheduling_mode", "manual"),
+        adaptive_objective=body.get("adaptive_objective", "balanced"),
+        fault_injections=body.get("fault_injections"),
     )
     return jsonify(source_mode="virtual", experiment=experiment), 201
 
@@ -276,6 +290,388 @@ def export_virtual_fog_experiment(experiment_id: str):
     response.headers["Content-Type"] = "text/csv; charset=utf-8"
     response.headers["Content-Disposition"] = (
         f'attachment; filename="{experiment_id}.csv"'
+    )
+    return response
+
+
+@api.post("/virtual-fog/benchmarks")
+def start_virtual_fog_benchmark():
+    benchmark = _virtual_fog_benchmarks().start(_json_object())
+    return jsonify(benchmark=benchmark), 202
+
+
+@api.get("/virtual-fog/benchmarks")
+def list_virtual_fog_benchmarks():
+    limit, offset = _pagination_args()
+    return jsonify(
+        source_mode="virtual",
+        provenance="SIMULATED",
+        benchmarks=_virtual_fog_benchmarks().list(limit, offset),
+        limit=limit,
+        offset=offset,
+    )
+
+
+@api.get("/virtual-fog/benchmarks/<benchmark_id>")
+def get_virtual_fog_benchmark(benchmark_id: str):
+    return jsonify(
+        source_mode="virtual",
+        benchmark=_virtual_fog_benchmarks().get(benchmark_id),
+    )
+
+
+@api.get("/virtual-fog/benchmarks/<benchmark_id>/results")
+def get_virtual_fog_benchmark_results(benchmark_id: str):
+    return jsonify(
+        source_mode="virtual",
+        benchmark=_virtual_fog_benchmarks().get_results(benchmark_id),
+    )
+
+
+@api.get("/virtual-fog/benchmarks/<benchmark_id>/runs/<run_id>")
+def get_virtual_fog_benchmark_run(benchmark_id: str, run_id: str):
+    return jsonify(
+        source_mode="virtual",
+        run=_virtual_fog_benchmarks().get_run(benchmark_id, run_id),
+    )
+
+
+@api.get("/virtual-fog/benchmarks/<benchmark_id>/summary.csv")
+def export_virtual_fog_benchmark_summary(benchmark_id: str):
+    benchmark = _virtual_fog_benchmarks().get(benchmark_id)
+    output = io.StringIO(newline="")
+    columns = (
+        "benchmark_id",
+        "workload_mode",
+        "scale_profile_id",
+        "scale_profile",
+        "configured_task_count",
+        "device_count",
+        "workload_fingerprint",
+        "device_configuration_fingerprint",
+        "engine",
+        "algorithm",
+        "scheduling_mode",
+        "adaptive_objective",
+        "fault_scenario",
+        "configured_run_count",
+        "successful_run_count",
+        "failed_run_count",
+        "valid_run_count",
+        "task_count",
+        "accepted_task_count",
+        "rejected_task_count",
+        "completed_task_count",
+        "failed_task_count",
+        "acceptance_rate_percent",
+        "rejection_rate_percent",
+        "completion_rate_percent",
+        "placement_distribution",
+        "admission_model",
+        "placement_sources",
+        "topology_sources",
+        "workload_calibrations",
+        "metric",
+        "unit",
+        "source",
+        "sample_count",
+        "mean",
+        "median",
+        "minimum",
+        "maximum",
+        "standard_deviation",
+        "ci95_low",
+        "ci95_high",
+        "availability_status",
+        "availability_reason",
+        "provenance",
+    )
+    writer = csv.DictWriter(output, fieldnames=columns)
+    writer.writeheader()
+    for group in benchmark["summary"].get("algorithm_engine_summaries", []):
+        for metric, stats in group.get("statistics", {}).items():
+            availability = group.get("metric_availability", {}).get(metric, {})
+            interval = stats.get("confidence_interval_95")
+            writer.writerow(
+                {
+                    "benchmark_id": benchmark_id,
+                    "workload_mode": benchmark["configuration"].get(
+                        "workload_mode", "OPENAQ"
+                    ),
+                    "scale_profile_id": group.get("scale_profile_id"),
+                    "scale_profile": group.get("scale_profile"),
+                    "configured_task_count": group.get(
+                        "configured_task_count"
+                    ),
+                    "device_count": group.get("device_count"),
+                    "workload_fingerprint": benchmark["configuration"].get(
+                        "workload_fingerprint"
+                    ),
+                    "device_configuration_fingerprint": benchmark[
+                        "configuration"
+                    ].get("device_configuration_fingerprint"),
+                    "engine": group["engine"],
+                    "algorithm": group["algorithm"],
+                    "scheduling_mode": group.get("scheduling_mode", "manual"),
+                    "adaptive_objective": group.get("adaptive_objective"),
+                    "fault_scenario": group.get("fault_scenario", "baseline"),
+                    "configured_run_count": group["configured_run_count"],
+                    "successful_run_count": group["successful_run_count"],
+                    "failed_run_count": group["failed_run_count"],
+                    "valid_run_count": group["valid_run_count"],
+                    "task_count": group.get("task_count"),
+                    "accepted_task_count": group.get("accepted_task_count"),
+                    "rejected_task_count": group.get("rejected_task_count"),
+                    "completed_task_count": group.get("completed_task_count"),
+                    "failed_task_count": group.get("failed_task_count"),
+                    "acceptance_rate_percent": group.get(
+                        "acceptance_rate_percent"
+                    ),
+                    "rejection_rate_percent": group.get(
+                        "rejection_rate_percent"
+                    ),
+                    "completion_rate_percent": group.get(
+                        "completion_rate_percent"
+                    ),
+                    "placement_distribution": json.dumps(
+                        group.get("placement_distribution", {}),
+                        sort_keys=True,
+                    ),
+                    "admission_model": group.get("admission_model"),
+                    "placement_sources": json.dumps(
+                        group.get("placement_sources", []),
+                        sort_keys=True,
+                    ),
+                    "topology_sources": json.dumps(
+                        group.get("topology_sources", []),
+                        sort_keys=True,
+                    ),
+                    "workload_calibrations": json.dumps(
+                        group.get("workload_calibrations", []),
+                        sort_keys=True,
+                    ),
+                    "metric": metric,
+                    "unit": stats.get("unit"),
+                    "source": availability.get("source"),
+                    "sample_count": stats.get("sample_count"),
+                    "mean": stats.get("mean"),
+                    "median": stats.get("median"),
+                    "minimum": stats.get("minimum"),
+                    "maximum": stats.get("maximum"),
+                    "standard_deviation": stats.get("standard_deviation"),
+                    "ci95_low": interval[0] if interval else None,
+                    "ci95_high": interval[1] if interval else None,
+                    "availability_status": availability.get("status"),
+                    "availability_reason": availability.get("reason"),
+                    "provenance": "SIMULATED",
+                }
+            )
+    response = make_response(output.getvalue())
+    response.headers["Content-Type"] = "text/csv; charset=utf-8"
+    response.headers["Content-Disposition"] = (
+        f'attachment; filename="{benchmark_id}-summary.csv"'
+    )
+    return response
+
+
+@api.get("/virtual-fog/benchmarks/<benchmark_id>/runs.csv")
+def export_virtual_fog_benchmark_runs(benchmark_id: str):
+    benchmark = _virtual_fog_benchmarks().get_results(benchmark_id)
+    output = io.StringIO(newline="")
+    columns = (
+        "benchmark_id",
+        "run_id",
+        "engine",
+        "workload_mode",
+        "scale_profile_id",
+        "scale_profile",
+        "device_count",
+        "engine_version",
+        "algorithm",
+        "selected_algorithm",
+        "scheduling_mode",
+        "adaptive_objective",
+        "fault_scenario",
+        "fault_injections",
+        "fault_history",
+        "adaptive_selection",
+        "repeat_index",
+        "random_seed",
+        "scheduler_seed",
+        "status",
+        "workload_fingerprint",
+        "placement_plan_fingerprint",
+        "placement_distribution",
+        "devices_used_count",
+        "scheduling_decision_count",
+        "task_count",
+        "accepted_task_count",
+        "rejected_task_count",
+        "completed_task_count",
+        "failed_task_count",
+        "average_scheduling_overhead_ms",
+        "average_processing_duration_ms",
+        "measured_wall_duration_ms",
+        "host_java_process_duration_ms",
+        "simulated_loop_delay_ms",
+        "simulated_makespan_ms",
+        "simulated_energy_joules",
+        "energy_status",
+        "network_usage_byte_seconds",
+        "network_status",
+        "simulated_execution_cost",
+        "execution_cost_status",
+        "metric_provenance",
+        "execution_type",
+        "placement_source",
+        "topology_source",
+        "workload_calibration",
+        "admission_model",
+        "topology",
+        "placement_plan",
+        "task_outcomes",
+        "metric_availability",
+        "error",
+    )
+    writer = csv.DictWriter(output, fieldnames=columns)
+    writer.writeheader()
+    for run in benchmark["runs"]:
+        metric_values = run.get("simulated_metrics", {})
+        availability = run.get("metric_availability", {})
+        writer.writerow(
+            {
+                "benchmark_id": benchmark_id,
+                "run_id": run["run_id"],
+                "engine": run["engine"],
+                "workload_mode": benchmark["configuration"].get(
+                    "workload_mode", "OPENAQ"
+                ),
+                "scale_profile_id": run.get("scale_profile_id"),
+                "scale_profile": run.get("scale_profile"),
+                "device_count": run.get("device_count"),
+                "engine_version": json.dumps(
+                    run.get("engine_version"),
+                    sort_keys=True,
+                ),
+                "algorithm": run["algorithm"],
+                "selected_algorithm": run.get("selected_algorithm"),
+                "scheduling_mode": run.get("scheduling_mode", "manual"),
+                "adaptive_objective": run.get("adaptive_objective"),
+                "fault_scenario": run.get("fault_scenario", "baseline"),
+                "fault_injections": json.dumps(
+                    run.get("fault_injections", []),
+                    sort_keys=True,
+                ),
+                "fault_history": json.dumps(
+                    run.get("fault_history", []),
+                    sort_keys=True,
+                    allow_nan=False,
+                ),
+                "adaptive_selection": json.dumps(
+                    run.get("adaptive_selection"),
+                    sort_keys=True,
+                    allow_nan=False,
+                ),
+                "repeat_index": run["repeat_index"],
+                "random_seed": run.get("random_seed"),
+                "scheduler_seed": run.get("scheduler_seed"),
+                "status": run["status"],
+                "workload_fingerprint": run.get("workload_fingerprint"),
+                "placement_plan_fingerprint": run.get(
+                    "placement_plan_fingerprint"
+                ),
+                "placement_distribution": json.dumps(
+                    run.get("placement_distribution", {}),
+                    sort_keys=True,
+                ),
+                "devices_used_count": run.get("devices_used_count"),
+                "scheduling_decision_count": run.get(
+                    "scheduling_decision_count"
+                ),
+                "task_count": run.get("task_count"),
+                "accepted_task_count": run.get("accepted_task_count"),
+                "rejected_task_count": run.get("rejected_task_count"),
+                "completed_task_count": run.get("completed_task_count"),
+                "failed_task_count": run.get("failed_task_count"),
+                "average_scheduling_overhead_ms": run.get(
+                    "average_scheduling_overhead_ms"
+                ),
+                "average_processing_duration_ms": run.get(
+                    "average_processing_duration_ms"
+                ),
+                "measured_wall_duration_ms": run.get(
+                    "measured_wall_duration_ms"
+                ),
+                "host_java_process_duration_ms": run.get(
+                    "host_java_process_duration_ms"
+                ),
+                "simulated_loop_delay_ms": metric_values.get(
+                    "average_loop_delay_ms"
+                ),
+                "simulated_makespan_ms": metric_values.get(
+                    "simulated_makespan_ms"
+                ),
+                "simulated_energy_joules": metric_values.get(
+                    "simulated_energy_joules"
+                ),
+                "energy_status": availability.get(
+                    "simulated_energy_joules", {}
+                ).get("status"),
+                "network_usage_byte_seconds": metric_values.get(
+                    "network_usage_byte_seconds"
+                ),
+                "network_status": availability.get(
+                    "network_usage_byte_seconds", {}
+                ).get("status"),
+                "simulated_execution_cost": metric_values.get(
+                    "simulated_execution_cost"
+                ),
+                "execution_cost_status": availability.get(
+                    "simulated_execution_cost", {}
+                ).get("status"),
+                "metric_provenance": (
+                    "PYTHON_HANDLER_HOST_WALL_TIME"
+                    if run["engine"] == "python"
+                    else "IFOGSIM2_SIMULATION_AND_HOST_JAVA_PROCESS"
+                ),
+                "execution_type": (
+                    run.get("provenance_details") or {}
+                ).get("execution_type", "SIMULATED"),
+                "placement_source": run.get("placement_source"),
+                "topology_source": (
+                    run.get("provenance_details") or {}
+                ).get("topology_source"),
+                "workload_calibration": run.get("workload_calibration"),
+                "admission_model": run.get("admission_model"),
+                "topology": json.dumps(
+                    run.get("topology"),
+                    sort_keys=True,
+                ),
+                "placement_plan": json.dumps(
+                    run.get("placement_plan", []),
+                    sort_keys=True,
+                ),
+                "task_outcomes": json.dumps(
+                    run.get("task_outcomes", []),
+                    sort_keys=True,
+                    allow_nan=False,
+                ),
+                "metric_availability": json.dumps(
+                    run.get("metric_availability", {}),
+                    sort_keys=True,
+                    allow_nan=False,
+                ),
+                "error": run.get("error")
+                or "; ".join(
+                    item.get("message", "")
+                    for item in run.get("engine_errors", [])
+                ),
+            }
+        )
+    response = make_response(output.getvalue())
+    response.headers["Content-Type"] = "text/csv; charset=utf-8"
+    response.headers["Content-Disposition"] = (
+        f'attachment; filename="{benchmark_id}-runs.csv"'
     )
     return response
 
@@ -429,11 +825,12 @@ def schedule_real_task(task_id: str):
         "data_size_mb",
         "deadline_seconds",
         "weights",
+        "adaptive_objective",
     }
     if "algorithm" not in body or set(body) - allowed:
         raise SimulationError(
             "Provide algorithm and optional required_disk_mb, data_size_mb, "
-            "deadline_seconds, and weights."
+            "deadline_seconds, weights, and adaptive_objective."
         )
     if not isinstance(body["algorithm"], str):
         raise SimulationError("algorithm must be a supported scheduler ID.")
@@ -453,6 +850,7 @@ def schedule_real_task(task_id: str):
         data_size_mb=body.get("data_size_mb", 0),
         deadline_seconds=body.get("deadline_seconds"),
         weights=body.get("weights"),
+        adaptive_objective=body.get("adaptive_objective", "balanced"),
     )
     execution = None
     if decision["status"] == "scheduled":

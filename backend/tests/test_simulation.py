@@ -438,6 +438,37 @@ class SimulationApiTests(unittest.TestCase):
             "http://localhost:5173",
         )
 
+    def test_detailed_status_endpoint_reports_components_without_secrets(self):
+        response = self.client.get("/api/status")
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertIn(body["status"], {"ok", "degraded"})
+        self.assertIn("database", body["components"])
+        self.assertIn("openaq", body["components"])
+        self.assertIn("java_ifogsim2", body["components"])
+        self.assertIn("workers", body["components"])
+        self.assertIn("benchmarks", body["components"])
+        serialized = json.dumps(body)
+        self.assertNotIn("OPENAQ_API_KEY", serialized)
+        self.assertNotIn("FOGFLOW_WORKER_REGISTRATION_TOKEN", serialized)
+
+    def test_configurable_cors_origin_is_applied(self):
+        configured_app = create_app(
+            {
+                "BACKGROUND_SIMULATION": False,
+                "FOGFLOW_CORS_ORIGINS": "https://fogflow.example.net",
+            }
+        )
+        client = configured_app.test_client()
+        response = client.get(
+            "/api/health",
+            headers={"Origin": "https://fogflow.example.net"},
+        )
+        self.assertEqual(
+            response.headers["Access-Control-Allow-Origin"],
+            "https://fogflow.example.net",
+        )
+
     def test_mode_defaults_to_demo_and_reports_real_integrations_unconfigured(self):
         self.assertEqual(
             self.client.get("/api/mode").get_json(),

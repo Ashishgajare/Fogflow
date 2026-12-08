@@ -133,6 +133,35 @@
   margin: 0;
 }
 
+.vfl-benchmark {
+  align-items: start;
+}
+
+.vfl-benchmark-progress {
+  display: grid;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 1rem;
+  background: rgba(142, 164, 193, 0.045);
+}
+
+.vfl-benchmark-progress progress {
+  width: 100%;
+  min-height: 0.75rem;
+  accent-color: #52d3a2;
+}
+
+.vfl-benchmark-run {
+  margin-top: 0.75rem;
+}
+
+.vfl-benchmark pre {
+  max-width: 100%;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .vfl-best-results {
   display: grid;
   gap: 1rem;

@@ -71,7 +71,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             )
 
         self.assertEqual(tuple(record), ("legacy-task", "COMPLETED", "real"))
-        self.assertEqual(migration_count, 7)
+        self.assertEqual(migration_count, 8)
         self.assertIn("real_task_executions_created", indexes)
         self.assertIn("real_tasks_created", task_plan)
 
@@ -81,7 +81,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 connection.execute(
                     "SELECT COUNT(*) FROM schema_migrations"
                 ).fetchone()[0],
-                7,
+                8,
             )
             self.assertIsNotNone(
                 connection.execute(
@@ -161,7 +161,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             tuple(task_metadata),
             ("REAL_SENSOR_SIMULATED_INFRASTRUCTURE", "SIMULATED"),
         )
-        self.assertEqual(migration_count, 7)
+        self.assertEqual(migration_count, 8)
 
     def test_legacy_infrastructure_metrics_gain_missing_columns_without_data_loss(self):
         with closing(sqlite3.connect(self.database_path)) as connection:
@@ -252,7 +252,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 connection.execute(
                     "SELECT COUNT(*) FROM schema_migrations"
                 ).fetchone()[0],
-                7,
+                8,
             )
             self.assertIsNotNone(
                 connection.execute(

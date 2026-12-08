@@ -278,6 +278,96 @@ class VirtualFogLabTests(unittest.TestCase):
                 0,
             )
 
+    def test_adaptive_selection_is_deterministic_explainable_and_reuses_policies(self):
+        nodes = self.lab.generate_nodes(
+            3, "heterogeneous", "medium", availability_percent=100
+        )["nodes"]
+        tasks = self._generate_tasks(count=4)["tasks"]
+        request = {
+            "task_ids": [task["task_id"] for task in tasks],
+            "algorithms": sorted(ALGORITHMS),
+            "repetitions": 2,
+            "selected_node_ids": [node["node_id"] for node in nodes],
+            "random_seed": 845,
+            "scheduling_mode": "adaptive",
+            "adaptive_objective": "latency",
+        }
+
+        first = self.client.post("/api/virtual-fog/experiments", json=request)
+        second = self.client.post("/api/virtual-fog/experiments", json=request)
+
+        self.assertEqual(first.status_code, 201, first.get_json())
+        self.assertEqual(second.status_code, 201, second.get_json())
+        experiment = first.get_json()["experiment"]
+        repeated = second.get_json()["experiment"]
+        decision = experiment["configuration"]["adaptive_selection"]
+        self.assertEqual(experiment["configuration"]["scheduling_mode"], "adaptive")
+        self.assertEqual(decision["selected_algorithm"], repeated["configuration"]["adaptive_selection"]["selected_algorithm"])
+        self.assertIn(decision["selected_algorithm"], ALGORITHMS)
+        self.assertEqual(
+            {item["algorithm"] for item in decision["alternatives"]},
+            ALGORITHMS,
+        )
+        self.assertEqual(decision["input_features"]["task_count"], len(tasks))
+        self.assertEqual(decision["prediction"]["status"], "UNAVAILABLE")
+        self.assertEqual(len(experiment["results"]["runs"]), 2)
+        self.assertTrue(
+            all(
+                run["algorithm"] == decision["selected_algorithm"]
+                and run["adaptive_selection"]["policy_version"]
+                == decision["policy_version"]
+                for run in experiment["results"]["runs"]
+            )
+        )
+        self.assertTrue(decision["selection_rationale"])
+
+    def test_controlled_faults_replan_only_unstarted_virtual_tasks(self):
+        nodes = self.lab.generate_nodes(
+            2, "heterogeneous", "low", availability_percent=100
+        )["nodes"]
+        tasks = self._generate_tasks(count=3)["tasks"]
+        event_schedule = [
+            {
+                "before_task_id": tasks[1]["task_id"],
+                "node_id": nodes[0]["node_id"],
+                "available": False,
+            },
+            {
+                "before_task_id": tasks[2]["task_id"],
+                "node_id": nodes[0]["node_id"],
+                "available": True,
+            },
+        ]
+
+        response = self.client.post(
+            "/api/virtual-fog/experiments",
+            json={
+                "task_ids": [task["task_id"] for task in tasks],
+                "algorithms": ["round_robin"],
+                "repetitions": 1,
+                "selected_node_ids": [node["node_id"] for node in nodes],
+                "random_seed": 71,
+                "concurrent_tasks": 1,
+                "fault_injections": event_schedule,
+            },
+        )
+
+        self.assertEqual(response.status_code, 201, response.get_json())
+        run = response.get_json()["experiment"]["results"]["runs"][0]
+        outcomes = run["task_outcomes"]
+        self.assertEqual(outcomes[0]["assigned_node_id"], nodes[0]["node_id"])
+        self.assertNotEqual(outcomes[1]["assigned_node_id"], nodes[0]["node_id"])
+        self.assertEqual(len(run["fault_history"]), 2)
+        self.assertEqual(
+            [event["event"] for event in run["fault_history"]],
+            ["NODE_UNAVAILABLE", "NODE_RECOVERED"],
+        )
+        self.assertTrue(all(outcome["retry_count"] == 0 for outcome in outcomes))
+        self.assertTrue(all(outcome["retry_history"] == [] for outcome in outcomes))
+        self.assertTrue(
+            self.database.list_virtual_fog_nodes()[0]["config"]["online"]
+        )
+
     def test_resource_constraints_reject_ineligible_virtual_nodes(self):
         self.lab.generate_nodes(
             1,

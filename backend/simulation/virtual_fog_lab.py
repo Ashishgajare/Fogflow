@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import math
 import json
@@ -13,6 +14,17 @@ from typing import Any
 import psutil
 
 from real_world import ProviderError
+from simulation.adaptive_orchestration import (
+    ADAPTIVE_OBJECTIVES,
+    prediction_unavailable,
+    score_plan_results,
+    workload_features,
+)
+from simulation.ifogsim2_engine import (
+    IFogSim2ExecutionError,
+    IFogSim2Runner,
+    run_ifogsim2_experiment,
+)
 from simulation.models import AllocationCandidate, Node, Task
 from simulation.scheduler import (
     ALGORITHMS,
@@ -121,8 +133,11 @@ def _number(
 
 
 class VirtualFogLab:
-    def __init__(self, database: Any):
+    def __init__(
+        self, database: Any, ifogsim2_runner: IFogSim2Runner | None = None
+    ):
         self.database = database
+        self.ifogsim2_runner = ifogsim2_runner
 
     def list_nodes(self) -> dict[str, Any]:
         return {
@@ -603,14 +618,47 @@ class VirtualFogLab:
         random_seed: Any = None,
         processing_repetitions: Any = 1,
         concurrent_tasks: Any = 1,
+        engine: Any = "python",
+        scheduling_mode: Any = "manual",
+        adaptive_objective: Any = "balanced",
+        fault_injections: Any = None,
+        _canonical_tasks: list[dict[str, Any]] | None = None,
+        _canonical_nodes: list[dict[str, Any]] | None = None,
+        _simulation_timeout_seconds: int | None = None,
+        _experiment_id: str | None = None,
+        _persist: bool = True,
+        _benchmark_mode: bool = False,
+        _ifogsim2_parameters: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if not isinstance(engine, str) or engine not in {"python", "ifogsim2"}:
+            raise ProviderError(
+                "virtual_fog_lab",
+                "engine must be either 'python' or 'ifogsim2'.",
+                400,
+            )
+        if scheduling_mode not in {"manual", "adaptive"}:
+            raise ProviderError(
+                "virtual_fog_lab",
+                "scheduling_mode must be 'manual' or 'adaptive'.",
+                400,
+            )
+        if adaptive_objective not in ADAPTIVE_OBJECTIVES:
+            raise ProviderError(
+                "virtual_fog_lab",
+                "adaptive_objective must be balanced, latency, or resource_utilization.",
+                400,
+            )
         if not isinstance(algorithms, list) or not algorithms or any(
             not isinstance(item, str) or item not in ALGORITHMS for item in algorithms
         ) or len(set(algorithms)) != len(algorithms):
             raise ProviderError("virtual_fog_lab", "Select one or more of the eight existing scheduling algorithms.", 400)
         if isinstance(repetitions, bool) or not isinstance(repetitions, int) or not 1 <= repetitions <= 10:
             raise ProviderError("virtual_fog_lab", "repetitions must be an integer between 1 and 10.", 400)
-        all_nodes = self.database.list_virtual_fog_nodes()
+        all_nodes = (
+            _canonical_nodes
+            if _canonical_nodes is not None
+            else self.database.list_virtual_fog_nodes()
+        )
         if not all_nodes:
             raise ProviderError("virtual_fog_lab", "Generate at least one virtual fog device before running an experiment.", 409)
         if selected_node_ids is None:
@@ -628,22 +676,41 @@ class VirtualFogLab:
         else:
             raise ProviderError("virtual_fog_lab", "selected_node_ids must be a non-empty list of unique virtual node IDs.", 400)
         if task_ids is None:
-            tasks = self.database.list_virtual_fog_tasks(limit=100, offset=0)
+            tasks = (
+                _canonical_tasks
+                if _canonical_tasks is not None
+                else self.database.list_virtual_fog_tasks(limit=100, offset=0)
+            )
         elif (
             isinstance(task_ids, list)
             and task_ids
             and all(isinstance(item, str) and item for item in task_ids)
             and len(set(task_ids)) == len(task_ids)
         ):
-            tasks = self.database.get_virtual_fog_tasks(task_ids)
+            if _canonical_tasks is None:
+                tasks = self.database.get_virtual_fog_tasks(task_ids)
+            else:
+                tasks_by_id = {
+                    task["task_id"]: task for task in _canonical_tasks
+                }
+                tasks = [
+                    tasks_by_id[task_id]
+                    for task_id in task_ids
+                    if task_id in tasks_by_id
+                ]
         else:
             raise ProviderError("virtual_fog_lab", "task_ids must be a non-empty list of unique virtual task IDs.", 400)
         if task_ids is not None and len(tasks) != len(task_ids):
             raise ProviderError("virtual_fog_lab", "One or more selected virtual tasks were not found.", 404)
         if not tasks:
             raise ProviderError("virtual_fog_lab", "Generate virtual tasks from stored OpenAQ observations before running an experiment.", 409)
-        if len(tasks) > 100:
-            raise ProviderError("virtual_fog_lab", "Experiments are limited to 100 tasks per matched run.", 400)
+        task_limit = 500 if _benchmark_mode else 100
+        if len(tasks) > task_limit:
+            raise ProviderError(
+                "virtual_fog_lab",
+                f"Experiments are limited to {task_limit} tasks per matched run.",
+                400,
+            )
         if requirements is None:
             requirements = {}
         if not isinstance(requirements, dict) or set(requirements) - {
@@ -667,6 +734,12 @@ class VirtualFogLab:
             or not 1 <= processing_repetitions <= MAX_PROCESSING_REPETITIONS
         ):
             raise ProviderError("virtual_fog_lab", f"processing_repetitions must be an integer between 1 and {MAX_PROCESSING_REPETITIONS}.", 400)
+        if engine == "ifogsim2" and processing_repetitions != 1:
+            raise ProviderError(
+                "virtual_fog_lab",
+                "The iFogSim2 adapter runs one simulation workload per generated task; processing_repetitions must be 1.",
+                400,
+            )
         if (
             isinstance(concurrent_tasks, bool)
             or not isinstance(concurrent_tasks, int)
@@ -675,6 +748,18 @@ class VirtualFogLab:
             raise ProviderError(
                 "virtual_fog_lab",
                 "concurrent_tasks must be an integer between 1 and 20.",
+                400,
+            )
+        normalized_fault_injections = self._validate_fault_injections(
+            fault_injections,
+            tasks=tasks,
+            nodes=nodes,
+            concurrent_tasks=concurrent_tasks,
+        )
+        if normalized_fault_injections and engine != "python":
+            raise ProviderError(
+                "virtual_fog_lab",
+                "Controlled availability fault injection is supported only by the Python simulation engine; iFogSim2 device-failure behavior is not modeled.",
                 400,
             )
         if (
@@ -698,7 +783,47 @@ class VirtualFogLab:
             weights = validate_weights(adaptive_weights)
         except ValueError as exc:
             raise ProviderError("virtual_fog_lab", str(exc), 400) from exc
+        candidate_algorithms = list(algorithms)
+        adaptive_selection = None
+        if scheduling_mode == "adaptive":
+            adaptive_selection = self._select_adaptive_algorithm(
+                tasks=tasks,
+                nodes=nodes,
+                candidate_algorithms=candidate_algorithms,
+                requirements=normalized_requirements,
+                weights=weights,
+                random_seed=random_seed,
+                repeat_index=1,
+                processing_repetitions=processing_repetitions,
+                concurrent_tasks=concurrent_tasks,
+                objective=adaptive_objective,
+                fault_injections=normalized_fault_injections,
+            )
+            algorithms = [adaptive_selection["selected_algorithm"]]
         configuration = {
+            "engine": engine,
+            "scheduling_mode": scheduling_mode,
+            "candidate_algorithms": candidate_algorithms,
+            "adaptive_objective": (
+                adaptive_objective if scheduling_mode == "adaptive" else None
+            ),
+            "adaptive_selection": adaptive_selection,
+            "prediction": (
+                adaptive_selection["prediction"]
+                if adaptive_selection is not None
+                else prediction_unavailable()
+            ),
+            "fault_injections": copy.deepcopy(normalized_fault_injections),
+            "fault_model": (
+                "PRE_DISPATCH_VIRTUAL_AVAILABILITY_TRANSITIONS"
+                if normalized_fault_injections
+                else None
+            ),
+            "workload_mode": (
+                "SYNTHETIC"
+                if tasks[0].get("synthetic_workload") is not None
+                else "OPENAQ"
+            ),
             "algorithms": algorithms,
             "repetitions": repetitions,
             "processing_repetitions": processing_repetitions,
@@ -715,15 +840,60 @@ class VirtualFogLab:
             "match_policy": "same_task_order_and_initial_node_state_per_repetition",
         }
 
-        experiment_id = self._next_experiment_id()
+        experiment_id = _experiment_id or self._next_experiment_id()
         started = _now()
         input_observations = []
         seen_observations: set[int] = set()
         for task in tasks:
-            measurement = task["source_observation"]
+            measurement = task.get("source_observation")
+            if not isinstance(measurement, dict):
+                continue
             if measurement["measurement_id"] not in seen_observations:
                 input_observations.append(measurement)
                 seen_observations.add(measurement["measurement_id"])
+        if engine == "ifogsim2":
+            if self.ifogsim2_runner is None:
+                raise ProviderError(
+                    "ifogsim2",
+                    "The iFogSim2 execution service is not configured.",
+                    503,
+                )
+            try:
+                experiment = run_ifogsim2_experiment(
+                    self,
+                    runner=self.ifogsim2_runner,
+                    experiment_id=experiment_id,
+                    tasks=tasks,
+                    nodes=nodes,
+                    algorithms=algorithms,
+                    repetitions=repetitions,
+                    requirements=normalized_requirements,
+                    weights=weights,
+                    random_seed=random_seed,
+                    concurrent_tasks=concurrent_tasks,
+                    configuration=configuration,
+                    mips_per_core=self.ifogsim2_runner.mips_per_core,
+                    busy_watts_per_core=self.ifogsim2_runner.busy_watts_per_core,
+                    idle_watts_per_core=self.ifogsim2_runner.idle_watts_per_core,
+                    processing_rate=self.ifogsim2_runner.processing_rate,
+                    simulation_timeout_seconds=(
+                        _simulation_timeout_seconds
+                        or self.ifogsim2_runner.simulation_timeout_seconds
+                    ),
+                    ifogsim2_parameters=_ifogsim2_parameters,
+                )
+            except IFogSim2ExecutionError as exc:
+                raise ProviderError("ifogsim2", str(exc), exc.status_code) from exc
+            except ValueError as exc:
+                raise ProviderError("ifogsim2", str(exc), 400) from exc
+            if adaptive_selection is not None:
+                for run in experiment["results"]["runs"]:
+                    run["adaptive_selection"] = adaptive_selection
+            return (
+                self.database.save_virtual_fog_experiment(experiment)
+                if _persist
+                else experiment
+            )
         runs = []
         for repeat_index in range(1, repetitions + 1):
             for algorithm in algorithms:
@@ -738,13 +908,17 @@ class VirtualFogLab:
                         random_seed,
                         processing_repetitions,
                         concurrent_tasks,
+                        fault_injections=normalized_fault_injections,
                     )
                 )
+                if adaptive_selection is not None:
+                    runs[-1]["adaptive_selection"] = adaptive_selection
         summaries = [self._summarize(algorithm, runs) for algorithm in algorithms]
         ended = _now()
         experiment = {
             "experiment_id": experiment_id,
             "name": experiment_id,
+            "engine": "python",
             "experiment_type": EXPERIMENT_TYPE,
             "status": "completed",
             "source_mode": "virtual",
@@ -756,7 +930,11 @@ class VirtualFogLab:
             "ended_at": ended,
             "created_at": started,
         }
-        return self.database.save_virtual_fog_experiment(experiment)
+        return (
+            self.database.save_virtual_fog_experiment(experiment)
+            if _persist
+            else experiment
+        )
 
     @staticmethod
     def _available_resources(
@@ -819,6 +997,157 @@ class VirtualFogLab:
             ),
         }
 
+    def _select_adaptive_algorithm(
+        self,
+        *,
+        tasks: list[dict[str, Any]],
+        nodes: list[dict[str, Any]],
+        candidate_algorithms: list[str],
+        requirements: dict[str, float],
+        weights: dict[str, float],
+        random_seed: int,
+        repeat_index: int,
+        processing_repetitions: int,
+        concurrent_tasks: int,
+        objective: str,
+        fault_injections: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        started = time.perf_counter()
+        nodes_by_id = {node["node_id"]: node for node in nodes}
+        plan_results = {}
+        for algorithm in sorted(candidate_algorithms):
+            plan = self._run_once(
+                algorithm,
+                tasks,
+                nodes,
+                repeat_index,
+                requirements,
+                weights,
+                random_seed,
+                processing_repetitions,
+                concurrent_tasks,
+                plan_only=True,
+                fault_injections=fault_injections,
+            )
+            plan["_nodes"] = nodes_by_id
+            plan_results[algorithm] = plan
+        decision = score_plan_results(
+            plan_results,
+            objective=objective,
+            features=workload_features(tasks, nodes, requirements),
+        )
+        decision["selection_duration_ms"] = (
+            time.perf_counter() - started
+        ) * 1000
+        decision["provenance"] = "FOGFLOW_PLAN_ONLY_POLICY_EVALUATION"
+        return decision
+
+    @staticmethod
+    def _validate_fault_injections(
+        value: Any,
+        *,
+        tasks: list[dict[str, Any]],
+        nodes: list[dict[str, Any]],
+        concurrent_tasks: int,
+    ) -> list[dict[str, Any]]:
+        if value is None:
+            return []
+        if (
+            not isinstance(value, list)
+            or len(value) > len(tasks)
+        ):
+            raise ProviderError(
+                "virtual_fog_lab",
+                "fault_injections must be a list with at most one availability transition per task.",
+                400,
+            )
+        task_indexes = {
+            task["task_id"]: index for index, task in enumerate(tasks)
+        }
+        node_by_id = {node["node_id"]: node for node in nodes}
+        available = {
+            node_id: bool(node["config"]["online"])
+            for node_id, node in node_by_id.items()
+        }
+        faulted_nodes: set[str] = set()
+        normalized = []
+        previous_task_index = -1
+        seen_tasks = set()
+        for index, event in enumerate(value):
+            if not isinstance(event, dict) or set(event) != {
+                "before_task_id",
+                "node_id",
+                "available",
+            }:
+                raise ProviderError(
+                    "virtual_fog_lab",
+                    f"fault_injections[{index}] requires before_task_id, node_id, and available.",
+                    400,
+                )
+            task_id = event["before_task_id"]
+            node_id = event["node_id"]
+            target_available = event["available"]
+            if (
+                not isinstance(task_id, str)
+                or task_id not in task_indexes
+                or not isinstance(node_id, str)
+                or node_id not in node_by_id
+                or not isinstance(target_available, bool)
+            ):
+                raise ProviderError(
+                    "virtual_fog_lab",
+                    f"fault_injections[{index}] references an unknown task/device or has a non-boolean available value.",
+                    400,
+                )
+            task_index = task_indexes[task_id]
+            if (
+                task_index % concurrent_tasks != 0
+                or task_index <= previous_task_index
+                or task_id in seen_tasks
+            ):
+                raise ProviderError(
+                    "virtual_fog_lab",
+                    "Fault transitions must target distinct task IDs at the start of a task batch, in workload order.",
+                    400,
+                )
+            if target_available == available[node_id]:
+                raise ProviderError(
+                    "virtual_fog_lab",
+                    f"fault_injections[{index}] does not change availability for device {node_id}.",
+                    400,
+                )
+            if target_available:
+                if node_id not in faulted_nodes:
+                    raise ProviderError(
+                        "virtual_fog_lab",
+                        f"Device {node_id} can recover only after an injected outage; initially unavailable devices cannot be brought online.",
+                        400,
+                    )
+                faulted_nodes.remove(node_id)
+            else:
+                if not node_by_id[node_id]["config"]["online"]:
+                    raise ProviderError(
+                        "virtual_fog_lab",
+                        f"Initially unavailable device {node_id} cannot receive another outage transition.",
+                        400,
+                    )
+                faulted_nodes.add(node_id)
+            available[node_id] = target_available
+            normalized.append(
+                {
+                    "before_task_id": task_id,
+                    "node_id": node_id,
+                    "available": target_available,
+                    "event": "NODE_RECOVERED"
+                    if target_available
+                    else "NODE_UNAVAILABLE",
+                    "provenance": "CONTROLLED_SIMULATION_FAULT_INJECTION",
+                }
+            )
+            previous_task_index = task_index
+            seen_tasks.add(task_id)
+        return normalized
+
     def _run_once(
         self,
         algorithm: str,
@@ -830,6 +1159,8 @@ class VirtualFogLab:
         random_seed: int,
         processing_repetitions: int,
         concurrent_tasks: int,
+        plan_only: bool = False,
+        fault_injections: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         run_seed = (random_seed + repeat_index) % (2**32)
         state = SchedulerState(run_seed)
@@ -858,9 +1189,35 @@ class VirtualFogLab:
         host_cpu_samples: list[float] = []
         host_memory_samples: list[float] = []
         run_started = time.perf_counter()
+        fault_history = []
+        fault_events_by_task = {
+            item["before_task_id"]: item for item in (fault_injections or [])
+        }
 
         for batch_start in range(0, len(tasks), concurrent_tasks):
             batch = tasks[batch_start : batch_start + concurrent_tasks]
+            first_task_id = batch[0]["task_id"]
+            fault_event = fault_events_by_task.get(first_task_id)
+            if fault_event is not None:
+                affected_node = next(
+                    node
+                    for node in runtime_nodes
+                    if node["node_id"] == fault_event["node_id"]
+                )
+                previous_state = affected_node["config"]["online"]
+                affected_node["config"]["online"] = fault_event["available"]
+                fault_history.append(
+                    {
+                        **fault_event,
+                        "event": "NODE_RECOVERED"
+                        if fault_event["available"]
+                        else "NODE_UNAVAILABLE",
+                        "before_state": previous_state,
+                        "after_state": fault_event["available"],
+                        "applied_at_task_boundary": first_task_id,
+                        "provenance": "CONTROLLED_SIMULATION_FAULT_INJECTION",
+                    }
+                )
             accepted_batch: list[dict[str, Any]] = []
 
             for source_task in batch:
@@ -885,7 +1242,11 @@ class VirtualFogLab:
                 deadline = requirements.get("deadline_seconds")
                 model_task = Task(
                     task_id=f"{source_task['task_id']}-r{repeat_index}",
-                    source_sensor_id=source_task["source_observation"]["sensor_id"],
+                    source_sensor_id=(
+                        source_task["source_observation"]["sensor_id"]
+                        if isinstance(source_task.get("source_observation"), dict)
+                        else "synthetic-workload"
+                    ),
                     task_type=source_task["operation"],
                     cpu_demand=task_requirements["cpu_cores"],
                     data_size_mb=task_requirements["network_payload_mb"],
@@ -1019,10 +1380,7 @@ class VirtualFogLab:
                             for node_id, detail in eligibility.items()
                         },
                         "eligibility_decisions": eligibility,
-                        "source_observation_id": source_task["measurement_id"],
-                        "input_observation_ids": source_task.get(
-                            "input_observation_ids", [source_task["measurement_id"]]
-                        ),
+                        **self._task_provenance_fields(source_task),
                         "operation": source_task["operation"],
                         "result": None,
                         "explanation": explanation,
@@ -1094,6 +1452,56 @@ class VirtualFogLab:
                 )
 
             if not accepted_batch:
+                continue
+            if plan_only:
+                for item in accepted_batch:
+                    chosen = item["chosen"]
+                    reservation_id = item["reservation_id"]
+                    for resource_name, amount in item["resource_amounts"].items():
+                        chosen["reservations"][resource_name] -= amount
+                    chosen["active_reservations"].pop(reservation_id)
+                    available_after_release = self._available_resources(
+                        chosen["config"], chosen["reservations"]
+                    )
+                    release_event = {
+                        "event": "RELEASED",
+                        "reservation_id": reservation_id,
+                        "task_id": item["source_task"]["task_id"],
+                        "node_id": chosen["node_id"],
+                        "at": _now(),
+                        "resources": item["resource_amounts"],
+                        "available_after": available_after_release,
+                    }
+                    reservation_history.append(release_event)
+                    node_totals[chosen["node_id"]]["tasks"] += 1
+                    source_task = item["source_task"]
+                    outcomes_by_task[source_task["task_id"]] = {
+                        "task_id": source_task["task_id"],
+                        "status": "PLANNED",
+                        "accepted": True,
+                        "assigned_node_id": chosen["node_id"],
+                        "processing_duration_ms": None,
+                        "scheduling_overhead_ms": item["overhead_ms"],
+                        "resource_requirements": item["requirements"],
+                        "resource_reservation": {
+                            "reservation_id": reservation_id,
+                            "resources": item["resource_amounts"],
+                            "available_after_reservation": item["virtual_reserved"],
+                        },
+                        "resource_release": release_event,
+                        "excluded_nodes": {
+                            node_id: detail["reason"]
+                            for node_id, detail in item["eligibility"].items()
+                            if not detail["eligible"]
+                        },
+                        "eligibility_decisions": item["eligibility"],
+                        **self._task_provenance_fields(source_task),
+                        "operation": source_task["operation"],
+                        "result": None,
+                        "error": None,
+                        "explanation": item["explanation"],
+                        "provenance": "SIMULATED",
+                    }
                 continue
 
             def execute_batch_item(item: dict[str, Any]) -> dict[str, Any]:
@@ -1192,10 +1600,7 @@ class VirtualFogLab:
                             if not detail["eligible"]
                         },
                         "eligibility_decisions": item["eligibility"],
-                        "source_observation_id": source_task["measurement_id"],
-                        "input_observation_ids": source_task.get(
-                            "input_observation_ids", [source_task["measurement_id"]]
-                        ),
+                        **self._task_provenance_fields(source_task),
                         "operation": source_task["operation"],
                         "result": execution["result"],
                         "error": execution["error"],
@@ -1216,6 +1621,9 @@ class VirtualFogLab:
 
         elapsed_ms = (time.perf_counter() - run_started) * 1000
         outcomes = [outcomes_by_task[task["task_id"]] for task in tasks]
+        for outcome in outcomes:
+            outcome["retry_count"] = 0
+            outcome["retry_history"] = []
         accepted = sum(outcome["accepted"] for outcome in outcomes)
         completed = sum(outcome["status"] == "COMPLETED" for outcome in outcomes)
         failed = sum(outcome["status"] == "FAILED" for outcome in outcomes)
@@ -1280,11 +1688,25 @@ class VirtualFogLab:
             "node_recovery_count": 0,
             "task_outcomes": outcomes,
             "reservation_history": reservation_history,
+            "fault_history": fault_history,
+            "retry_policy": (
+                "No automatic retry. Fault transitions occur before placement of "
+                "unstarted task batches; already-started work is never replayed."
+            ),
             "timing_provenance": "MEASURED_ON_HOST_WITH_PERF_COUNTER",
             "resource_provenance": "HOST_OBSERVATION_AND_SIMULATED_VIRTUAL_INFRASTRUCTURE",
         }
 
     def _execute_simulated_task(self, task: dict[str, Any]) -> dict[str, Any]:
+        synthetic_workload = task.get("synthetic_workload")
+        if isinstance(synthetic_workload, dict):
+            return {
+                "handler": "synthetic_workload_descriptor",
+                "workload_mode": "SYNTHETIC",
+                "synthetic_workload": copy.deepcopy(synthetic_workload),
+                "resource_estimate": copy.deepcopy(task["resource_estimate"]),
+                "execution_provenance": "SIMULATED",
+            }
         source = task["source_observation"]
         observations = task.get("input_observations") or [source]
         valid = [
@@ -1470,6 +1892,25 @@ class VirtualFogLab:
         raise ValueError(f"Unsupported virtual processing operation: {operation}.")
 
     @staticmethod
+    def _task_provenance_fields(task: dict[str, Any]) -> dict[str, Any]:
+        synthetic_workload = task.get("synthetic_workload")
+        if isinstance(synthetic_workload, dict):
+            return {
+                "source_observation_id": None,
+                "input_observation_ids": [],
+                "workload_mode": "SYNTHETIC",
+                "synthetic_workload": copy.deepcopy(synthetic_workload),
+            }
+        return {
+            "source_observation_id": task.get("measurement_id"),
+            "input_observation_ids": task.get(
+                "input_observation_ids",
+                [task["measurement_id"]] if task.get("measurement_id") else [],
+            ),
+            "workload_mode": "OPENAQ",
+        }
+
+    @staticmethod
     def _host_resource_observation() -> dict[str, Any]:
         try:
             memory = psutil.virtual_memory()
@@ -1573,7 +2014,7 @@ class VirtualFogLab:
         )
         for experiment in experiments:
             experiment["results"] = {
-                "algorithms": experiment["results"]["algorithms"],
+                **experiment["results"],
                 "runs": [],
             }
         return {
@@ -1644,6 +2085,53 @@ class VirtualFogLab:
                                 sort_keys=True,
                             ),
                             "result": json.dumps(outcome.get("result"), sort_keys=True),
+                            "engine": experiment.get(
+                                "engine",
+                                experiment["configuration"].get("engine", "python"),
+                            ),
+                            "admission_model": run.get("admission_model"),
+                            "placement_source": run.get("placement_source"),
+                            "topology_source": (
+                                experiment.get("provenance_details") or {}
+                            ).get("topology_source"),
+                            "workload_calibration": run.get("workload_calibration"),
+                            "admission_phase": outcome.get("admission_phase"),
+                            "selected_node_id": outcome.get("selected_node_id"),
+                            "simulated_loop_delay_ms": outcome.get(
+                                "simulated_loop_delay_ms"
+                            ),
+                            "simulated_cpu_execution_ms": outcome.get(
+                                "simulated_cpu_execution_ms"
+                            ),
+                            "simulated_makespan_ms": run.get(
+                                "simulated_metrics", {}
+                            ).get("simulated_makespan_ms"),
+                            "simulated_energy_joules": run.get(
+                                "simulated_metrics", {}
+                            ).get("simulated_energy_joules"),
+                            "energy_status": run.get(
+                                "metric_availability", {}
+                            ).get("simulated_energy_joules", {}).get("status"),
+                            "energy_measurement_window": json.dumps(
+                                run.get("metric_availability", {})
+                                .get("simulated_energy_joules", {})
+                                .get("measurement_window"),
+                                sort_keys=True,
+                            ),
+                            "network_usage_byte_seconds": run.get(
+                                "simulated_metrics", {}
+                            ).get("network_usage_byte_seconds"),
+                            "simulated_execution_cost": run.get(
+                                "simulated_metrics", {}
+                            ).get("simulated_execution_cost"),
+                            "execution_cost_status": run.get(
+                                "metric_availability", {}
+                            ).get("simulated_execution_cost", {}).get("status"),
+                            "host_java_process_duration_ms": run.get(
+                                "host_java_process_duration_ms"
+                            ),
+                            "simulation_status": run.get("simulation_status"),
+                            "run_errors": json.dumps(run.get("errors", []), sort_keys=True),
                         }
                     )
         if not rows:

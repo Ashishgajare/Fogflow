@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import type {
-  Algorithm,
+  AdaptiveObjective,
   ModeStatusResponse,
   RealComputeNode,
   RealMeasurement,
@@ -8,6 +8,7 @@ import type {
   RealSchedulingDecision,
   RealTaskExecution,
   RealTask,
+  RealSchedulingAlgorithm,
   RealWorker,
 } from './api'
 import {
@@ -59,7 +60,7 @@ const OPERATIONS = [
   ['anomaly_analysis', 'Anomaly analysis'],
   ['trend_analysis', 'Trend analysis'],
 ] as const
-const SCHEDULING_ALGORITHMS: Array<[Algorithm, string]> = [
+const SCHEDULING_ALGORITHMS: Array<[RealSchedulingAlgorithm, string]> = [
   ['round_robin', 'Round Robin'],
   ['weighted_round_robin', 'Weighted Round Robin'],
   ['least_loaded', 'Least Loaded'],
@@ -68,6 +69,7 @@ const SCHEDULING_ALGORITHMS: Array<[Algorithm, string]> = [
   ['topsis', 'TOPSIS'],
   ['ant_colony', 'Ant Colony Optimization'],
   ['particle_swarm', 'Particle Swarm Optimization'],
+  ['adaptive', 'Adaptive orchestration'],
 ]
 
 const FRESHNESS_WINDOW_MS = 60 * 60 * 1000
@@ -155,7 +157,9 @@ function RealWorldDashboard({
   const [operation, setOperation] = useState<string>(OPERATIONS[0][0])
   const [createdTask, setCreatedTask] = useState<RealTask | null>(null)
   const [schedulingAlgorithm, setSchedulingAlgorithm] =
-    useState<Algorithm>('adaptive_fog_cloud')
+    useState<RealSchedulingAlgorithm>('adaptive_fog_cloud')
+  const [adaptiveObjective, setAdaptiveObjective] =
+    useState<AdaptiveObjective>('balanced')
   const [requiredDiskMb, setRequiredDiskMb] = useState('0')
   const [networkPayloadMb, setNetworkPayloadMb] = useState('0')
   const [schedulingDecision, setSchedulingDecision] =
@@ -589,6 +593,7 @@ function RealWorldDashboard({
     try {
       const result = await scheduleRealTask(createdTask.task_id, {
         algorithm: schedulingAlgorithm,
+        adaptive_objective: adaptiveObjective,
         required_disk_mb: Number(requiredDiskMb),
         data_size_mb: Number(networkPayloadMb),
       })
@@ -1380,7 +1385,7 @@ function RealWorldDashboard({
               <select
                 value={schedulingAlgorithm}
                 onChange={(event) =>
-                  setSchedulingAlgorithm(event.target.value as Algorithm)
+                  setSchedulingAlgorithm(event.target.value as RealSchedulingAlgorithm)
                 }
                 disabled={busy}
               >
@@ -1389,6 +1394,25 @@ function RealWorldDashboard({
                 ))}
               </select>
             </label>
+            {schedulingAlgorithm === 'adaptive' && (
+              <label className="real-scheduler-field">
+                <span>Adaptive objective</span>
+                <select
+                  value={adaptiveObjective}
+                  onChange={(event) =>
+                    setAdaptiveObjective(event.target.value as AdaptiveObjective)
+                  }
+                  disabled={busy}
+                >
+                  <option value="balanced">Balanced</option>
+                  <option value="latency">Latency</option>
+                  <option value="resource_utilization">Resource utilization</option>
+                </select>
+                <small>
+                  Adaptive mode selects among existing schedulers using fresh eligible-node telemetry. It is not a learned predictor; resource prediction is unavailable without historical time-series samples.
+                </small>
+              </label>
+            )}
             <label className="real-scheduler-field">
               <span>Required disk (MB; zero means not required)</span>
               <input
@@ -1430,8 +1454,14 @@ function RealWorldDashboard({
                 <small>
                   Decision #{schedulingDecision.decision_id} ·{' '}
                   {formatTimestamp(schedulingDecision.created_at)} ·{' '}
-                  {schedulingDecision.source_mode} · algorithm {schedulingDecision.algorithm}
+                  {schedulingDecision.source_mode} · requested {schedulingDecision.requirements.requested_algorithm ?? schedulingDecision.algorithm} · selected {schedulingDecision.algorithm}
                 </small>
+                {schedulingDecision.requirements.scheduling_mode === 'adaptive' && (
+                  <small title="Historical resource time series are not retained, so no future-resource prediction is available.">
+                    Adaptive objective: {schedulingDecision.requirements.adaptive_objective ?? 'balanced'} · prediction {String((schedulingDecision.requirements.adaptive_selection?.prediction as Record<string, unknown> | undefined)?.status ?? 'UNAVAILABLE')}
+                    {' · '}{String((schedulingDecision.requirements.adaptive_selection?.selection_rationale as string | undefined) ?? '')}
+                  </small>
+                )}
                 <small>
                   Requirements: {schedulingDecision.requirements.cpu_cores} CPU
                   cores and {schedulingDecision.requirements.memory_mb} MB RAM

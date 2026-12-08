@@ -478,6 +478,40 @@ class SimulationDatabase:
                 "virtual-fog-lab-metadata-compatibility",
                 (),
             ),
+            (
+                8,
+                "virtual-fog-reproducible-benchmark-suites",
+                (
+                    """
+                    CREATE TABLE IF NOT EXISTS virtual_fog_benchmarks (
+                        benchmark_id TEXT PRIMARY KEY,
+                        status TEXT NOT NULL CHECK (
+                            status IN ('running', 'completed', 'partial', 'failed')
+                        ),
+                        configuration_json TEXT NOT NULL,
+                        workload_json TEXT NOT NULL,
+                        source_observations_json TEXT NOT NULL,
+                        runs_json TEXT NOT NULL DEFAULT '[]',
+                        summary_json TEXT NOT NULL DEFAULT '{}',
+                        total_runs INTEGER NOT NULL,
+                        completed_runs INTEGER NOT NULL DEFAULT 0,
+                        progress_percent REAL NOT NULL DEFAULT 0,
+                        current_engine TEXT,
+                        current_algorithm TEXT,
+                        current_repeat_index INTEGER,
+                        error TEXT,
+                        started_at TEXT NOT NULL,
+                        ended_at TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        source_mode TEXT NOT NULL CHECK (source_mode = 'virtual'),
+                        provenance TEXT NOT NULL CHECK (provenance = 'SIMULATED')
+                    )
+                    """,
+                    "CREATE INDEX IF NOT EXISTS virtual_fog_benchmarks_created "
+                    "ON virtual_fog_benchmarks(created_at DESC, benchmark_id DESC)",
+                ),
+            ),
         )
         applied = {
             int(row["version"])
@@ -710,6 +744,166 @@ class SimulationDatabase:
             )
         return experiment
 
+    def create_virtual_fog_benchmark(
+        self,
+        benchmark_id: str,
+        *,
+        configuration: dict[str, Any],
+        workload: list[dict[str, Any]],
+        source_observations: list[dict[str, Any]],
+        total_runs: int,
+        started_at: str,
+    ) -> None:
+        with self.connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO virtual_fog_benchmarks
+                    (benchmark_id, status, configuration_json, workload_json,
+                     source_observations_json, total_runs, started_at,
+                     created_at, updated_at, source_mode, provenance)
+                VALUES (?, 'running', ?, ?, ?, ?, ?, ?, ?, 'virtual', 'SIMULATED')
+                """,
+                (
+                    benchmark_id,
+                    json.dumps(configuration, allow_nan=False),
+                    json.dumps(workload, allow_nan=False),
+                    json.dumps(source_observations, allow_nan=False),
+                    total_runs,
+                    started_at,
+                    started_at,
+                    started_at,
+                ),
+            )
+
+    def update_virtual_fog_benchmark(
+        self,
+        benchmark_id: str,
+        *,
+        status: str,
+        completed_runs: int,
+        progress_percent: float,
+        current_engine: str | None,
+        current_algorithm: str | None,
+        current_repeat_index: int | None,
+        runs: list[dict[str, Any]],
+        summary: dict[str, Any],
+        error: str | None,
+        ended_at: str | None,
+        updated_at: str,
+    ) -> None:
+        with self.connection() as connection:
+            connection.execute(
+                """
+                UPDATE virtual_fog_benchmarks
+                SET status = ?, completed_runs = ?, progress_percent = ?,
+                    current_engine = ?, current_algorithm = ?,
+                    current_repeat_index = ?, runs_json = ?, summary_json = ?,
+                    error = ?, ended_at = ?, updated_at = ?
+                WHERE benchmark_id = ?
+                """,
+                (
+                    status,
+                    completed_runs,
+                    progress_percent,
+                    current_engine,
+                    current_algorithm,
+                    current_repeat_index,
+                    json.dumps(runs, allow_nan=False),
+                    json.dumps(summary, allow_nan=False),
+                    error,
+                    ended_at,
+                    updated_at,
+                    benchmark_id,
+                ),
+            )
+
+    def get_virtual_fog_benchmark(
+        self,
+        benchmark_id: str,
+        *,
+        include_results: bool = False,
+        include_workload: bool = False,
+    ) -> dict[str, Any] | None:
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM virtual_fog_benchmarks WHERE benchmark_id = ?",
+                (benchmark_id,),
+            ).fetchone()
+        return (
+            self._virtual_fog_benchmark_record(
+                row,
+                include_results=include_results,
+                include_workload=include_workload,
+            )
+            if row is not None
+            else None
+        )
+
+    def list_virtual_fog_benchmarks(
+        self, *, limit: int = 50, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        with self.connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM virtual_fog_benchmarks
+                ORDER BY created_at DESC, benchmark_id DESC LIMIT ? OFFSET ?
+                """,
+                (limit, offset),
+            ).fetchall()
+        return [
+            self._virtual_fog_benchmark_record(row)
+            for row in rows
+        ]
+
+    def mark_interrupted_virtual_fog_benchmarks(self, updated_at: str) -> None:
+        with self.connection() as connection:
+            connection.execute(
+                """
+                UPDATE virtual_fog_benchmarks
+                SET status = 'failed',
+                    error = 'Benchmark worker was interrupted by a server restart.',
+                    ended_at = ?, updated_at = ?, current_engine = NULL,
+                    current_algorithm = NULL, current_repeat_index = NULL
+                WHERE status = 'running'
+                """,
+                (updated_at, updated_at),
+            )
+
+    @staticmethod
+    def _virtual_fog_benchmark_record(
+        row: sqlite3.Row,
+        *,
+        include_results: bool = False,
+        include_workload: bool = False,
+    ) -> dict[str, Any]:
+        record = {
+            "benchmark_id": row["benchmark_id"],
+            "status": row["status"],
+            "configuration": json.loads(row["configuration_json"]),
+            "summary": json.loads(row["summary_json"]),
+            "total_runs": row["total_runs"],
+            "completed_runs": row["completed_runs"],
+            "progress_percent": row["progress_percent"],
+            "current_engine": row["current_engine"],
+            "current_algorithm": row["current_algorithm"],
+            "current_repeat_index": row["current_repeat_index"],
+            "error": row["error"],
+            "started_at": row["started_at"],
+            "ended_at": row["ended_at"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "source_mode": row["source_mode"],
+            "provenance": row["provenance"],
+        }
+        if include_results:
+            record["runs"] = json.loads(row["runs_json"])
+            record["source_observations"] = json.loads(
+                row["source_observations_json"]
+            )
+        if include_workload:
+            record["canonical_workload"] = json.loads(row["workload_json"])
+        return record
+
     def list_virtual_fog_experiments(
         self, *, limit: int = 100, offset: int = 0
     ) -> list[dict[str, Any]]:
@@ -744,10 +938,20 @@ class SimulationDatabase:
         experiment: dict[str, Any]
     ) -> dict[str, Any]:
         experiment["configuration"] = json.loads(experiment.pop("config_json"))
+        experiment["configuration"].setdefault("engine", "python")
         experiment["source_observations"] = json.loads(
             experiment.pop("source_observations_json")
         )
         experiment["results"] = json.loads(experiment.pop("results_json"))
+        experiment["engine"] = experiment["configuration"].get("engine", "python")
+        experiment["admission_model"] = experiment["configuration"].get(
+            "admission_model"
+        )
+        experiment["topology"] = experiment["configuration"].get("topology")
+        experiment["provenance_details"] = experiment["configuration"].get(
+            "provenance_details"
+        )
+        experiment["errors"] = experiment["results"].get("errors", [])
         return experiment
 
     def get_setting(self, key: str) -> str:

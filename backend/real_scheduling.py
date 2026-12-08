@@ -1,9 +1,15 @@
+import hashlib
 import math
 import sys
 from datetime import datetime, timezone
 from typing import Any
 
 from real_world import ProviderError
+from simulation.adaptive_orchestration import (
+    ADAPTIVE_OBJECTIVES,
+    prediction_unavailable,
+    select_algorithm_from_metrics,
+)
 from simulation.models import AllocationCandidate, Node, Task
 from simulation.scheduler import (
     ALGORITHMS,
@@ -44,11 +50,19 @@ class RealWorldScheduler:
         data_size_mb: float = 0,
         deadline_seconds: float | None = None,
         weights: dict[str, float] | None = None,
+        adaptive_objective: str = "balanced",
     ) -> dict[str, Any]:
-        if algorithm not in ALGORITHMS:
+        adaptive_requested = algorithm == "adaptive"
+        if algorithm not in ALGORITHMS and not adaptive_requested:
             raise ProviderError(
                 "real_scheduler",
-                "algorithm must be one of the existing supported scheduler IDs.",
+                "algorithm must be one of the existing supported scheduler IDs or 'adaptive'.",
+                400,
+            )
+        if adaptive_objective not in ADAPTIVE_OBJECTIVES:
+            raise ProviderError(
+                "real_scheduler",
+                "adaptive_objective must be balanced, latency, or resource_utilization.",
                 400,
             )
         self._validate_requirement("required_disk_mb", required_disk_mb)
@@ -211,15 +225,86 @@ class RealWorldScheduler:
             for candidate in candidates
         ]
         selection: AllocationCandidate | None = None
+        adaptive_decision = None
         if candidates:
             try:
-                selection, explanation = choose_candidate(
-                    algorithm,
-                    candidates,
-                    self.round_robin_offset,
-                    configured_weights,
-                    self.algorithm_state,
-                )
+                if adaptive_requested:
+                    alternatives = []
+                    candidate_by_algorithm = {}
+                    stable_seed = int.from_bytes(
+                        hashlib.sha256(task_id.encode("utf-8")).digest()[:4],
+                        "big",
+                    )
+                    for candidate_algorithm in sorted(ALGORITHMS):
+                        candidate_selection, _ = choose_candidate(
+                            candidate_algorithm,
+                            candidates,
+                            self.round_robin_offset,
+                            configured_weights,
+                            SchedulerState(stable_seed),
+                        )
+                        candidate_by_algorithm[candidate_algorithm] = (
+                            candidate_selection
+                        )
+                        alternatives.append(
+                            {
+                                "algorithm": candidate_algorithm,
+                                "accepted_task_count": 1,
+                                "rejected_task_count": 0,
+                                "mean_estimated_delay_ms": (
+                                    candidate_selection.completion_time_seconds
+                                    * 1000
+                                ),
+                                "mean_projected_resource_utilization_percent": (
+                                    candidate_selection.projected_utilization
+                                ),
+                                "maximum_projected_resource_utilization_percent": (
+                                    candidate_selection.projected_utilization
+                                ),
+                                "selected_node_id": (
+                                    candidate_selection.node.node_id
+                                ),
+                            }
+                        )
+                    adaptive_features = {
+                        "task_count": 1,
+                        "estimated_cpu_cores": float(cpu_demand),
+                        "estimated_memory_mb": float(memory_demand_mb),
+                        "required_disk_mb": required_disk_mb,
+                        "network_payload_mb": data_size_mb,
+                        "deadline_seconds": deadline_seconds,
+                        "device_count": len(normalized_nodes),
+                        "eligible_device_count": len(candidates),
+                        "available_device_count": sum(
+                            item["node_available"] is True
+                            for item in normalized_nodes
+                        ),
+                        "cpu_utilization_provenance": "LIVE_REAL_TELEMETRY",
+                        "memory_provenance": "LIVE_REAL_TELEMETRY",
+                        "network_provenance": "LIVE_MEASURED_LINKS",
+                        "priority_input_supported": False,
+                        "prediction": prediction_unavailable(),
+                    }
+                    adaptive_decision = select_algorithm_from_metrics(
+                        alternatives,
+                        objective=adaptive_objective,
+                        features=adaptive_features,
+                    )
+                    algorithm = adaptive_decision["selected_algorithm"]
+                    selection = candidate_by_algorithm[algorithm]
+                    explanation = (
+                        f"{adaptive_decision['selection_rationale']} "
+                        f"The selected existing policy then chose "
+                        f"{selection.node.name}."
+                    )
+                else:
+                    selection, explanation = choose_candidate(
+                        algorithm,
+                        candidates,
+                        self.round_robin_offset,
+                        configured_weights,
+                        self.algorithm_state,
+                    )
             except SchedulingError as exc:
                 raise ProviderError("real_scheduler", str(exc), 400) from exc
             if algorithm in {"round_robin", "weighted_round_robin"}:
@@ -271,6 +356,12 @@ class RealWorldScheduler:
             "created_at": created_at,
             "source_mode": "real",
             "requirements": {
+                "requested_algorithm": "adaptive" if adaptive_requested else algorithm,
+                "scheduling_mode": "adaptive" if adaptive_requested else "manual",
+                "adaptive_objective": (
+                    adaptive_objective if adaptive_requested else None
+                ),
+                "adaptive_selection": adaptive_decision,
                 "cpu_cores": float(cpu_demand),
                 "memory_mb": float(memory_demand_mb),
                 "disk_mb": required_disk_mb,

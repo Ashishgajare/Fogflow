@@ -474,6 +474,50 @@ class RealWorldSchedulingTests(unittest.TestCase):
         self.assertEqual(task["assigned_node_id"], "edge-a")
         self.assertEqual(task["scheduling_decision_id"], body["decision_id"])
 
+    def test_adaptive_real_schedule_uses_live_eligible_nodes_and_persists_reason(self):
+        self._save_node_metrics("edge-a", cpu_percent=10)
+        self._save_node_metrics("edge-b", cpu_percent=70)
+        self._save_link("edge-a", latency_ms=8)
+        self._save_link("edge-b", latency_ms=35)
+
+        response = self.client.post(
+            f"/api/real/tasks/{self.task['task_id']}/schedule",
+            json={
+                "algorithm": "adaptive",
+                "adaptive_objective": "balanced",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200, response.get_json())
+        body = response.get_json()
+        decision = body["decision"]
+        self.assertEqual(decision["status"], "scheduled")
+        self.assertIn(decision["algorithm"], ALGORITHMS)
+        self.assertEqual(
+            decision["requirements"]["requested_algorithm"], "adaptive"
+        )
+        self.assertEqual(
+            decision["requirements"]["scheduling_mode"], "adaptive"
+        )
+        adaptive = decision["requirements"]["adaptive_selection"]
+        self.assertEqual(adaptive["input_features"]["task_count"], 1)
+        self.assertEqual(adaptive["prediction"]["status"], "UNAVAILABLE")
+        self.assertTrue(adaptive["selection_rationale"])
+        self.assertTrue(
+            all(
+                item["network_provenance"] in {"linux_ping", "windows_ping"}
+                for item in decision["candidates"]
+            )
+        )
+        self.assertIsNotNone(body["execution"])
+        persisted = self.database.list_real_scheduling_decisions(
+            task_id=self.task["task_id"]
+        )[0]
+        self.assertEqual(
+            persisted["requirements"]["adaptive_selection"]["selected_algorithm"],
+            decision["algorithm"],
+        )
+
     def test_real_task_can_be_created_and_scheduled_without_operator_auth(self):
         client = self.app.test_client()
         self._save_node_metrics("edge-a")

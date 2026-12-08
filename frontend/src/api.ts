@@ -18,6 +18,10 @@ export type TaskStatus =
   | 'rejected'
 export type BenchmarkStatus = 'running' | 'completed' | 'failed' | 'cancelled'
 export type OperatingMode = 'demo' | 'real'
+export type VirtualFogEngine = 'python' | 'ifogsim2'
+export type AdaptiveObjective = 'balanced' | 'latency' | 'resource_utilization'
+export type RealSchedulingAlgorithm = Algorithm | 'adaptive'
+export type VirtualFogBenchmarkAlgorithm = Algorithm | 'adaptive'
 
 export interface ModeResponse {
   mode: OperatingMode
@@ -226,6 +230,7 @@ export interface VirtualFogAlgorithm {
 }
 
 export interface VirtualFogRun {
+  engine?: VirtualFogEngine
   algorithm: Algorithm
   algorithm_label: string
   repeat_index: number
@@ -241,7 +246,7 @@ export interface VirtualFogRun {
   average_simulated_completion_time_ms?: number | null
   measured_wall_duration_ms?: number
   simulated_duration_ms?: number | null
-  throughput_tasks_per_second: number
+  throughput_tasks_per_second: number | null
   average_cpu_utilization_percent: number | null
   average_ram_utilization_percent: number | null
   average_host_cpu_percent?: number | null
@@ -252,6 +257,32 @@ export interface VirtualFogRun {
   timing_provenance?: string
   resource_provenance?: string
   concurrent_tasks?: number
+  admission_model?: string
+  scheduling_mode?: 'manual' | 'adaptive'
+  adaptive_selection?: Record<string, unknown> | null
+  fault_history?: Array<Record<string, unknown>>
+  placement_source?: string
+  simulation_status?: string
+  host_java_process_duration_ms?: number | null
+  simulated_metrics?: Record<string, number | null>
+  metric_availability?: Record<string, {
+    available: boolean
+    status: 'AVAILABLE' | 'COMPLETE' | 'INCOMPLETE' | 'UNAVAILABLE' | string
+    unit?: string | null
+    reason?: string | null
+    measurement_window?: Record<string, unknown> | null
+  }>
+  placement_plan?: Array<{
+    task_id: string
+    selected_node_id: string | null
+    selected_device_id: string | null
+    scheduling_algorithm: Algorithm
+    placement_source: string
+    scheduler_accepted: boolean
+    scheduler_rejection_reason: string | null
+  }>
+  native_result?: Record<string, unknown> | null
+  errors?: Array<{ code: string; message: string }>
   reservation_history?: Array<{
     event: 'RESERVED' | 'RELEASED'
     reservation_id: string
@@ -266,13 +297,15 @@ export interface VirtualFogRun {
   node_recovery_count: number
   task_outcomes: Array<{
     task_id: string
-    status: 'COMPLETED' | 'REJECTED' | 'FAILED'
-    accepted?: boolean
+    status: 'COMPLETED' | 'REJECTED' | 'FAILED' | 'TIMED_OUT' | 'PLANNED' | 'NOT_SIMULATED'
+    accepted?: boolean | null
     assigned_node_id: string | null
+    selected_node_id?: string | null
+    admission_phase?: string | null
     processing_started_at?: string
     processing_completed_at?: string
     processing_duration_ms?: number | null
-    scheduling_overhead_ms: number
+    scheduling_overhead_ms: number | null
     resource_requirements?: Record<string, number>
     resource_reservation?: {
       reservation_id: string
@@ -299,6 +332,16 @@ export interface VirtualFogRun {
     operation: VirtualFogOperation
     result: unknown
     error?: string | null
+    input_observation?: {
+      source: string
+      value: number
+      unit: string
+      timestamp_utc: string
+    }
+    sensor_gateway_device_id?: string
+    workload_mapping?: Record<string, unknown>
+    simulated_loop_delay_ms?: number | null
+    simulated_cpu_execution_ms?: number | null
     host_resource_observations?: Record<string, unknown>
     virtual_node_resource_observations?: Record<string, unknown>
     provenance: 'SIMULATED'
@@ -307,6 +350,7 @@ export interface VirtualFogRun {
 }
 
 export interface VirtualFogAlgorithmSummary {
+  engine?: VirtualFogEngine
   algorithm: Algorithm
   algorithm_label: string
   repetition_count: number
@@ -317,7 +361,7 @@ export interface VirtualFogAlgorithmSummary {
   completed_task_count?: number
   failed_task_count?: number
   rejected_task_count: number
-  success_rate_percent: number
+  success_rate_percent: number | null
   average_scheduling_overhead_ms: number | null
   average_processing_duration_ms?: number | null
   average_simulated_completion_time_ms?: number | null
@@ -325,7 +369,7 @@ export interface VirtualFogAlgorithmSummary {
   average_ram_utilization_percent: number | null
   average_host_cpu_percent?: number | null
   average_host_memory_percent?: number | null
-  throughput_tasks_per_second: number
+  throughput_tasks_per_second: number | null
   node_failure_count: number
   node_recovery_count: number
   node_task_counts: Record<string, number>
@@ -333,17 +377,49 @@ export interface VirtualFogAlgorithmSummary {
   node_ram_utilization_percent?: Record<string, number | null>
   load_distribution: Record<string, number>
   provenance: 'SIMULATED'
+  admission_model?: string
+  placement_source?: string
+  workload_calibration?: string
+  host_java_process_duration_ms?: number | null
+  simulated_metrics?: Record<string, number | null>
+  metric_availability?: Record<string, {
+    available: boolean
+    status: 'AVAILABLE' | 'COMPLETE' | 'INCOMPLETE' | 'UNAVAILABLE' | string
+    unit?: string | null
+    reason?: string | null
+  }>
 }
 
 export interface VirtualFogExperiment {
   experiment_id: string
   name: string
   experiment_type: 'REAL_SENSOR_SIMULATED_INFRASTRUCTURE'
-  status: 'completed'
+  status: 'completed' | 'partial' | 'failed'
+  engine: VirtualFogEngine
+  admission_model?: string | null
+  topology?: Record<string, unknown>
+  provenance_details?: Record<string, unknown>
+  errors?: Array<{
+    code: string
+    message: string
+    algorithm?: Algorithm
+    repeat_index?: number
+  }>
   source_mode: 'virtual'
   provenance: 'SIMULATED'
   configuration: {
+    engine: VirtualFogEngine
     algorithms: Algorithm[]
+    scheduling_mode?: 'manual' | 'adaptive'
+    candidate_algorithms?: Algorithm[]
+    adaptive_objective?: AdaptiveObjective | null
+    adaptive_selection?: Record<string, unknown> | null
+    prediction?: Record<string, unknown> | null
+    fault_injections?: Array<{
+      before_task_id: string
+      node_id: string
+      available: boolean
+    }>
     repetitions: number
     processing_repetitions?: number
     concurrent_tasks?: number
@@ -366,6 +442,194 @@ export interface VirtualFogExperiment {
   started_at: string
   ended_at: string
   created_at: string
+}
+
+export interface VirtualFogBenchmarkMetricStats {
+  sample_count: number
+  mean: number | null
+  median: number | null
+  minimum: number | null
+  maximum: number | null
+  standard_deviation: number | null
+  confidence_interval_95: [number, number] | null
+  unit: string
+}
+
+export interface VirtualFogBenchmarkRun {
+  run_id: string
+  scale_profile_id?: string
+  scale_profile?: string
+  device_count?: number
+  engine_version?: Record<string, unknown> | null
+  engine: VirtualFogEngine
+  algorithm: VirtualFogBenchmarkAlgorithm
+  algorithm_label?: string
+  selected_algorithm?: Algorithm | null
+  scheduling_mode?: 'manual' | 'adaptive'
+  adaptive_objective?: AdaptiveObjective
+  adaptive_selection?: Record<string, unknown> | null
+  fault_scenario?: 'baseline' | 'fault_injected'
+  fault_injections?: Array<Record<string, unknown>>
+  fault_history?: Array<Record<string, unknown>>
+  repeat_index: number
+  random_seed: number
+  scheduler_seed?: number
+  status: 'completed' | 'partial' | 'failed'
+  task_count: number
+  accepted_task_count: number | null
+  rejected_task_count: number | null
+  completed_task_count: number | null
+  failed_task_count: number | null
+  average_scheduling_overhead_ms?: number | null
+  average_processing_duration_ms?: number | null
+  measured_wall_duration_ms?: number | null
+  host_java_process_duration_ms?: number | null
+  simulated_metrics?: Record<string, number | null>
+  metric_availability?: Record<string, {
+    available: boolean
+    status: string
+    unit?: string
+    source?: string
+    reason?: string | null
+  }>
+  placement_plan_fingerprint?: string | null
+  placement_distribution?: Record<string, number>
+  placement_plan?: VirtualFogRun['placement_plan']
+  topology?: Record<string, unknown> | null
+  provenance_details?: Record<string, unknown> | null
+  devices_used_count?: number
+  scheduling_decision_count?: number
+  admission_model?: string
+  workload_fingerprint: string
+  error?: string | null
+  engine_errors?: Array<{ code: string; message: string }>
+  task_outcomes?: VirtualFogRun['task_outcomes']
+  native_result?: Record<string, unknown> | null
+}
+
+export interface VirtualFogBenchmarkSummaryGroup {
+  scale_profile_id: string
+  scale_profile: string
+  configured_task_count: number
+  device_count: number
+  engine: VirtualFogEngine
+  algorithm: VirtualFogBenchmarkAlgorithm
+  algorithm_label: string
+  scheduling_mode?: 'manual' | 'adaptive'
+  adaptive_objective?: AdaptiveObjective | null
+  fault_scenario?: 'baseline' | 'fault_injected'
+  configured_run_count: number
+  successful_run_count: number
+  partial_run_count: number
+  failed_run_count: number
+  valid_run_count: number
+  task_count: number | null
+  accepted_task_count: number | null
+  rejected_task_count: number | null
+  completed_task_count: number | null
+  failed_task_count: number | null
+  acceptance_rate_percent: number | null
+  rejection_rate_percent: number | null
+  completion_rate_percent: number | null
+  placement_distribution: Record<string, number>
+  admission_model: string | null
+  placement_sources: string[]
+  topology_sources: string[]
+  workload_calibrations: string[]
+  statistics: Record<string, VirtualFogBenchmarkMetricStats>
+  metric_availability: Record<string, {
+    available: boolean
+    status: string
+    unit: string
+    source: string
+    reason: string | null
+    sample_count: number
+  }>
+}
+
+export interface VirtualFogBenchmark {
+  benchmark_id: string
+  status: 'running' | 'completed' | 'partial' | 'failed'
+  configuration: {
+    engines: VirtualFogEngine[]
+    algorithms: Algorithm[]
+    include_adaptive?: boolean
+    adaptive_objective?: AdaptiveObjective
+    adaptive_candidate_algorithms?: Algorithm[]
+    fault_scenarios?: Array<'baseline' | 'fault_injected'>
+    fault_injections?: Array<{
+      before_task_id: string
+      node_id: string
+      available: boolean
+    }>
+    repetitions: number
+    random_seed: number
+    device_count: number
+    task_count: number
+    workload_mode?: 'OPENAQ' | 'SYNTHETIC'
+    synthetic_profile?: string | null
+    scale_profiles?: Array<{
+      profile_id: string
+      name: string
+      task_count: number
+      device_count: number
+      workload_fingerprint: string
+      device_configuration_fingerprint: string
+    }>
+    engine_versions?: Record<string, unknown>
+    host_environment?: Record<string, unknown>
+    workload_profile: string
+    workload_fingerprint: string
+    device_configuration_fingerprint: string
+    device_configuration_snapshot?: VirtualFogNode[]
+    [key: string]: unknown
+  }
+  summary: {
+    algorithm_engine_summaries: VirtualFogBenchmarkSummaryGroup[]
+    identical_placement_plans: Array<{
+      scale_profile_id?: string
+      scale_profile?: string
+      engine: VirtualFogEngine
+      repeat_index: number
+      fault_scenario?: 'baseline' | 'fault_injected'
+      placement_plan_fingerprint: string
+      algorithms: VirtualFogBenchmarkAlgorithm[]
+    }>
+    matched_engine_comparisons: Array<{
+      scale_profile_id?: string
+      scale_profile?: string
+      algorithm: VirtualFogBenchmarkAlgorithm
+      repeat_index: number
+      same_placement_plan: boolean | null
+      python_accepted_task_count: number | null
+      ifogsim2_accepted_task_count: number | null
+      timing_comparison: string
+    }>
+    run_counts: {
+      configured: number
+      recorded: number
+      successful: number
+      partial: number
+      failed: number
+    }
+    limitations: string[]
+  }
+  total_runs: number
+  completed_runs: number
+  progress_percent: number
+  current_engine: VirtualFogEngine | null
+  current_algorithm: VirtualFogBenchmarkAlgorithm | null
+  current_repeat_index: number | null
+  error: string | null
+  started_at: string
+  ended_at: string | null
+  created_at: string
+  updated_at: string
+  source_mode: 'virtual'
+  provenance: 'SIMULATED'
+  runs?: VirtualFogBenchmarkRun[]
+  canonical_workload?: VirtualFogTask[]
+  source_observations?: RealMeasurement[]
 }
 
 export interface RealMonitoringStation {
@@ -414,6 +678,10 @@ export interface RealSchedulingDecision {
   status: 'scheduled' | 'rejected'
   explanation: string
   requirements: {
+    requested_algorithm?: RealSchedulingAlgorithm
+    scheduling_mode?: 'manual' | 'adaptive'
+    adaptive_objective?: AdaptiveObjective | null
+    adaptive_selection?: Record<string, unknown> | null
     cpu_cores: number
     memory_mb: number
     disk_mb: number
@@ -844,6 +1112,7 @@ export function getVirtualFogAlgorithms(
 }
 
 export function runVirtualFogExperiment(configuration: {
+  engine?: VirtualFogEngine
   task_ids?: string[]
   algorithms: Algorithm[]
   repetitions: number
@@ -852,6 +1121,8 @@ export function runVirtualFogExperiment(configuration: {
   random_seed?: number
   processing_repetitions?: number
   concurrent_tasks?: number
+  scheduling_mode?: 'manual' | 'adaptive'
+  adaptive_objective?: AdaptiveObjective
 }): Promise<{ source_mode: 'virtual'; experiment: VirtualFogExperiment }> {
   return request('/api/virtual-fog/experiments', {
     method: 'POST',
@@ -874,6 +1145,74 @@ export function getVirtualFogExperiment(
 
 export function getVirtualFogCsvUrl(experimentId: string): string {
   return `${apiBaseUrl}/api/virtual-fog/experiments/${encodeURIComponent(experimentId)}/results.csv`
+}
+
+export function startVirtualFogBenchmark(configuration: {
+  engines: VirtualFogEngine[]
+  algorithms: Algorithm[]
+  repetitions: number
+  random_seed: number
+  selected_node_ids: string[]
+  selected_task_ids?: string[]
+  device_count?: number
+  task_count?: number
+  workload_profile: 'selected_mix' | VirtualFogOperation
+  workload_mode: 'openaq' | 'synthetic'
+  synthetic_profile?: 'balanced' | 'traffic_monitoring' | 'healthcare_monitoring' | 'industrial_iot'
+  scale_profiles: Array<{
+    name: string
+    task_count: number
+    device_count: number
+  }>
+  ifogsim2_parameters: {
+    mips_per_core: number
+    busy_watts_per_core: number
+    idle_watts_per_core: number
+    processing_rate: number
+  }
+  requirements: Record<string, number>
+  concurrent_tasks: number
+  simulation_timeout_seconds: number
+  include_adaptive?: boolean
+  adaptive_objective?: AdaptiveObjective
+  fault_injections?: Array<{
+    before_task_id: string
+    node_id: string
+    available: boolean
+  }>
+}): Promise<{ source_mode: 'virtual'; benchmark: VirtualFogBenchmark }> {
+  return request('/api/virtual-fog/benchmarks', {
+    method: 'POST',
+    body: JSON.stringify(configuration),
+  })
+}
+
+export function getVirtualFogBenchmarks(
+  signal?: AbortSignal,
+): Promise<{ source_mode: 'virtual'; benchmarks: VirtualFogBenchmark[] }> {
+  return request('/api/virtual-fog/benchmarks?limit=100', { signal })
+}
+
+export function getVirtualFogBenchmark(
+  benchmarkId: string,
+  signal?: AbortSignal,
+): Promise<{ source_mode: 'virtual'; benchmark: VirtualFogBenchmark }> {
+  return request(`/api/virtual-fog/benchmarks/${encodeURIComponent(benchmarkId)}`, { signal })
+}
+
+export function getVirtualFogBenchmarkResults(
+  benchmarkId: string,
+  signal?: AbortSignal,
+): Promise<{ source_mode: 'virtual'; benchmark: VirtualFogBenchmark }> {
+  return request(`/api/virtual-fog/benchmarks/${encodeURIComponent(benchmarkId)}/results`, { signal })
+}
+
+export function getVirtualFogBenchmarkSummaryCsvUrl(benchmarkId: string): string {
+  return `${apiBaseUrl}/api/virtual-fog/benchmarks/${encodeURIComponent(benchmarkId)}/summary.csv`
+}
+
+export function getVirtualFogBenchmarkRunsCsvUrl(benchmarkId: string): string {
+  return `${apiBaseUrl}/api/virtual-fog/benchmarks/${encodeURIComponent(benchmarkId)}/runs.csv`
 }
 
 export function getRealNodes(
@@ -1033,9 +1372,10 @@ export function getRealTasks(
 export function scheduleRealTask(
   taskId: string,
   input: {
-    algorithm: Algorithm
+    algorithm: RealSchedulingAlgorithm
     required_disk_mb?: number
     data_size_mb?: number
+    adaptive_objective?: AdaptiveObjective
     deadline_seconds?: number | null
   },
 ): Promise<{
