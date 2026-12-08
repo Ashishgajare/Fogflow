@@ -71,7 +71,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             )
 
         self.assertEqual(tuple(record), ("legacy-task", "COMPLETED", "real"))
-        self.assertEqual(migration_count, 4)
+        self.assertEqual(migration_count, 7)
         self.assertIn("real_task_executions_created", indexes)
         self.assertIn("real_tasks_created", task_plan)
 
@@ -81,7 +81,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 connection.execute(
                     "SELECT COUNT(*) FROM schema_migrations"
                 ).fetchone()[0],
-                4,
+                7,
             )
             self.assertIsNotNone(
                 connection.execute(
@@ -91,6 +91,77 @@ class DatabaseMigrationTests(unittest.TestCase):
                     """
                 ).fetchone()
             )
+            self.assertIsNotNone(
+                connection.execute(
+                    """
+                    SELECT name FROM sqlite_master
+                    WHERE type = 'table' AND name = 'virtual_fog_experiments'
+                    """
+                ).fetchone()
+            )
+
+    def test_virtual_fog_metadata_migration_preserves_legacy_rows(self):
+        with closing(sqlite3.connect(self.database_path)) as connection:
+            connection.executescript(
+                """
+                CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                );
+                INSERT INTO schema_migrations VALUES
+                    (6, 'virtual-fog-lab-isolated-storage',
+                     '2025-01-01T00:00:00+00:00');
+                CREATE TABLE virtual_fog_nodes (
+                    node_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    hardware_profile TEXT NOT NULL,
+                    config_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    source_mode TEXT NOT NULL
+                );
+                CREATE TABLE virtual_fog_tasks (
+                    task_id TEXT PRIMARY KEY,
+                    measurement_id INTEGER NOT NULL,
+                    operation TEXT NOT NULL,
+                    task_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    source_mode TEXT NOT NULL,
+                    UNIQUE (measurement_id, operation)
+                );
+                INSERT INTO virtual_fog_nodes VALUES
+                    ('vnode-legacy', 'VFOG-EDGE-001', 'heterogeneous',
+                     '{"cpu_cores":2}', '2025-01-01T00:00:00+00:00', 'virtual');
+                INSERT INTO virtual_fog_tasks VALUES
+                    ('vtask-legacy', 42, 'anomaly_analysis',
+                     '{"task_id":"vtask-legacy"}',
+                     '2025-01-01T00:00:00+00:00', 'virtual');
+                """
+            )
+            connection.commit()
+
+        database = SimulationDatabase(str(self.database_path))
+        node = database.list_virtual_fog_nodes()[0]
+        task = database.list_virtual_fog_tasks()[0]
+        self.assertEqual(node["node_id"], "vnode-legacy")
+        self.assertEqual(node["experiment_type"], "REAL_SENSOR_SIMULATED_INFRASTRUCTURE")
+        self.assertEqual(node["provenance"], "SIMULATED")
+        self.assertEqual(task, {"task_id": "vtask-legacy"})
+        with database.connection() as connection:
+            task_metadata = connection.execute(
+                """
+                SELECT experiment_type, provenance
+                FROM virtual_fog_tasks WHERE task_id = 'vtask-legacy'
+                """
+            ).fetchone()
+            migration_count = connection.execute(
+                "SELECT COUNT(*) FROM schema_migrations"
+            ).fetchone()[0]
+        self.assertEqual(
+            tuple(task_metadata),
+            ("REAL_SENSOR_SIMULATED_INFRASTRUCTURE", "SIMULATED"),
+        )
+        self.assertEqual(migration_count, 7)
 
     def test_legacy_infrastructure_metrics_gain_missing_columns_without_data_loss(self):
         with closing(sqlite3.connect(self.database_path)) as connection:
@@ -181,7 +252,15 @@ class DatabaseMigrationTests(unittest.TestCase):
                 connection.execute(
                     "SELECT COUNT(*) FROM schema_migrations"
                 ).fetchone()[0],
-                4,
+                7,
+            )
+            self.assertIsNotNone(
+                connection.execute(
+                    """
+                    SELECT name FROM sqlite_master
+                    WHERE type = 'table' AND name = 'virtual_fog_nodes'
+                    """
+                ).fetchone()
             )
 
 

@@ -11,6 +11,16 @@ py -m venv backend\.venv
 backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 npm --prefix frontend install
 Copy-Item frontend\.env.example frontend\.env.local
+Copy-Item backend\.env.example backend\.env
+notepad backend\.env
+
+OpenAQ environmental monitoring (optional)
+-------------------------------------------
+# In backend\.env, set OPENAQ_API_KEY to your private OpenAQ v3 API key.
+# The sample file already sets the suggested Mumbai search centre and radius
+# using FogFlow's existing names: OPENAQ_LATITUDE, OPENAQ_LONGITUDE,
+# and OPENAQ_RADIUS_METERS. The key stays backend-side and is never committed.
+# Restart Flask after changing backend\.env.
 
 Optional Real-World infrastructure metrics
 ------------------------------------------
@@ -34,11 +44,9 @@ $env:IPERF3_PATH = "C:\Tools\iperf3\iperf3.exe"
 
 Native worker security configuration
 ------------------------------------
-# Generate separate secrets in the backend terminal. Keep both private.
+# Generate a worker registration secret in the backend terminal; remove it after enrollment.
 $registrationSecret = py -c "import secrets; print(secrets.token_urlsafe(32))"
-$adminSecret = py -c "import secrets; print(secrets.token_urlsafe(32))"
 $env:FOGFLOW_WORKER_REGISTRATION_TOKEN = $registrationSecret
-$env:FOGFLOW_WORKER_ADMIN_TOKEN = $adminSecret
 $env:FOGFLOW_WORKER_HEARTBEAT_TIMEOUT_SECONDS = "45"
 $env:FOGFLOW_WORKER_EXECUTION_TIMEOUT_SECONDS = "120"
 $env:FOGFLOW_WORKER_RETRY_LIMIT = "1"
@@ -59,13 +67,10 @@ backend\.venv\Scripts\python.exe backend\app.py
 Local Windows monitoring (no Windows Exporter or Prometheus)
 -------------------------------------------------------------
 # On this computer, opening the Real-World dashboard automatically registers
-# and refreshes the local Windows psutil node. No operator token is needed for
-# local monitoring. Mode changes and other operator actions remain protected.
-# To switch modes manually, use the administrator token:
-$headers = @{ Authorization = "Bearer $env:FOGFLOW_WORKER_ADMIN_TOKEN" }
-Invoke-RestMethod -Method Put -Uri "http://127.0.0.1:5000/api/mode" -Headers $headers -ContentType "application/json" -Body '{"mode":"real"}'
-# Optional token-free local refresh from this computer, while Real-World Mode
-# is active. The endpoint rejects requests from remote computers.
+# and refreshes the local Windows psutil node. All dashboard APIs run without an
+# no operator token; Flask binds to 127.0.0.1 by default. Keep it loopback-only.
+Invoke-RestMethod -Method Put -Uri "http://127.0.0.1:5000/api/mode" -ContentType "application/json" -Body '{"mode":"real"}'
+# Local refresh is available while Real-World Mode is active.
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/nodes/local/monitor"
 
 # psutil collects local CPU/RAM/system-drive values and persists per-interface
@@ -76,27 +81,47 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/nodes/local/
 After both nodes are registered and Real-World Mode is active, an explicit API
 connectivity test can also be started from PowerShell:
 
-$headers = @{ Authorization = "Bearer $env:FOGFLOW_WORKER_ADMIN_TOKEN" }
 $body = @{ source_node_id = "fogflow-host"; destination_node_id = "edge-01" } | ConvertTo-Json
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/network/links/test" -Headers $headers -ContentType "application/json" -Body $body
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/network/links/test" -ContentType "application/json" -Body $body
 
 # Explicitly trigger a bounded iperf3 measurement (requires destination iperf3 --server):
 $body = @{ source_node_id = "fogflow-host"; destination_node_id = "edge-01"; duration_seconds = 5 } | ConvertTo-Json
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/network/bandwidth-test" -Headers $headers -ContentType "application/json" -Body $body
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/network/bandwidth-test" -ContentType "application/json" -Body $body
 
 Optional Real-World network-aware scheduling
 --------------------------------------------
 # Requires an existing Real-World task, fresh CPU/RAM telemetry, and a fresh
 # verified ping result from the configured probe source to an eligible node.
 $body = @{ algorithm = "adaptive_fog_cloud"; required_disk_mb = 0; data_size_mb = 0 } | ConvertTo-Json
-$headers = @{ Authorization = "Bearer $env:FOGFLOW_WORKER_ADMIN_TOKEN" }
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/tasks/real-task-1/schedule" -Headers $headers -ContentType "application/json" -Body $body
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/tasks/real-task-1/schedule" -ContentType "application/json" -Body $body
 
 # Read persisted decisions, candidate metrics, provenance, and explanations.
 Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/real/scheduling/decisions?limit=100"
 
 Backend URL: http://127.0.0.1:5000
 Health check: http://127.0.0.1:5000/api/health
+
+Virtual Fog Lab
+---------------
+# Use the Virtual Fog Lab sidebar entry in either operating mode.
+# It requires saved OpenAQ readings and generates only SIMULATED tasks/results.
+# Example: generate four heterogeneous virtual devices:
+$body = @{ count = 4; hardware_profile = "heterogeneous"; utilization = "variable"; availability_percent = 100 } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/virtual-fog/nodes/generate" -ContentType "application/json" -Body $body
+
+# Discover the eight existing algorithms and available real OpenAQ observations:
+Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/virtual-fog/algorithms"
+Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/virtual-fog/observations?limit=20"
+
+# Generate simulated tasks from actual stored OpenAQ measurements:
+$body = @{ count = 8; operations = @("air_quality_classification", "anomaly_analysis", "trend_analysis") } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/virtual-fog/tasks/generate" -ContentType "application/json" -Body $body
+
+# Run matched repetitions with existing scheduler IDs; adjust task_ids as returned above:
+$body = @{ algorithms = @("round_robin", "least_loaded", "adaptive_fog_cloud"); repetitions = 3 } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/virtual-fog/experiments" -ContentType "application/json" -Body $body
+Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/virtual-fog/experiments?limit=20"
+# Completion times and resource effects are simulated, never physical execution measurements.
 
 Start a local Windows worker (Terminal 3)
 -----------------------------------------
@@ -125,10 +150,8 @@ python3 backend/worker_agent.py
 # idempotency ledger are stored under ~/.fogflow. Restrict permissions and run
 # the process as a dedicated unprivileged user.
 
-# Enter FOGFLOW_WORKER_ADMIN_TOKEN in the Real-World dashboard's operator-token
-# field before creating or scheduling a Real-World task. Worker task-control
-# requests use per-worker bearer tokens; never expose tokens over non-loopback
-# HTTP or the public internet.
+# Dashboard APIs do not use operator tokens. Worker task-control requests use
+# per-worker bearer tokens; never expose those credentials over HTTP or publicly.
 
 Start the frontend (Terminal 2)
 ------------------------------
@@ -276,18 +299,16 @@ Invoke-WebRequest -Uri "http://127.0.0.1:5000/api/benchmarks/$benchmarkId/result
 
 # Real-World report: this does not launch tasks. Select task IDs already present in
 # /api/real/executions with terminal states (COMPLETED, FAILED, TIMED_OUT, CANCELLED).
-# Reports require Real-World Mode, actual worker execution records, and operator auth.
-$env:FOGFLOW_WORKER_ADMIN_TOKEN = "<operator token configured on backend>"
-$headers = @{ Authorization = "Bearer $env:FOGFLOW_WORKER_ADMIN_TOKEN" }
-Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/real/executions" -Headers $headers
+# Reports require Real-World Mode and actual worker execution records.
+Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/real/executions"
 $realBody = @{
     name = "Observed worker executions"
     task_ids = @("real-task-1", "real-task-2")
 } | ConvertTo-Json -Depth 4
-$realRun = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/benchmarks" -Headers $headers -ContentType "application/json" -Body $realBody
+$realRun = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/benchmarks" -ContentType "application/json" -Body $realBody
 $experimentId = $realRun.experiment.experiment_id
-Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/real/benchmarks/$experimentId" -Headers $headers
-Invoke-WebRequest -Uri "http://127.0.0.1:5000/api/real/benchmarks/$experimentId/results.csv" -Headers $headers -OutFile ".\real-benchmark.csv"
+Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/real/benchmarks/$experimentId"
+Invoke-WebRequest -Uri "http://127.0.0.1:5000/api/real/benchmarks/$experimentId/results.csv" -OutFile ".\real-benchmark.csv"
 # Observational tasks may use different workloads and infrastructure conditions:
 # do not interpret this report as a controlled algorithm ranking. Missing metrics
 # stay blank/unavailable. Scheduling overhead is not recorded for these executions.

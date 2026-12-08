@@ -51,6 +51,56 @@ class OpenAQClient:
         radius_meters: int = 25_000,
         page_size: int = 100,
     ) -> list[dict[str, Any]]:
+        _, measurements = self.fetch_locations_and_measurements(
+            latitude=latitude,
+            longitude=longitude,
+            radius_meters=radius_meters,
+            page_size=page_size,
+        )
+        return measurements
+
+    def fetch_locations_and_measurements(
+        self,
+        *,
+        latitude: float,
+        longitude: float,
+        radius_meters: int = 25_000,
+        page_size: int = 100,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        stations, measurements, failed, unprocessed = (
+            self.fetch_locations_and_measurements_detailed(
+                latitude=latitude,
+                longitude=longitude,
+                radius_meters=radius_meters,
+                page_size=page_size,
+            )
+        )
+        if failed or unprocessed:
+            first_failure = failed[0] if failed else None
+            raise ProviderError(
+                "openaq",
+                (
+                    first_failure["message"]
+                    if first_failure
+                    else "OpenAQ did not process all stations because of a rate limit."
+                ),
+                first_failure["status_code"] if first_failure else 429,
+            )
+        return stations, measurements
+
+    def fetch_locations_and_measurements_detailed(
+        self,
+        *,
+        latitude: float,
+        longitude: float,
+        radius_meters: int = 25_000,
+        page_size: int = 100,
+    ) -> tuple[
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+        list[str],
+    ]:
         if not self.configured:
             raise ProviderError(
                 "openaq",
@@ -90,8 +140,14 @@ class OpenAQClient:
                     "openaq", "OpenAQ location pagination exceeded 100 pages."
                 )
 
+        stations: list[dict[str, Any]] = []
+        valid_locations: list[tuple[dict[str, Any], float, float]] = []
         measurements: list[dict[str, Any]] = []
+        failed_station_requests: list[dict[str, Any]] = []
+        unprocessed_station_ids: list[str] = []
         for location in locations:
+            if not isinstance(location, dict):
+                continue
             location_id = location.get("id")
             location_name = location.get("name")
             coordinates = location.get("coordinates")
@@ -111,9 +167,40 @@ class OpenAQClient:
             if station_latitude is None or station_longitude is None:
                 continue
 
-            sensors = self._get_all_results(
-                f"/locations/{location_id}/sensors", "location sensors"
+            valid_locations.append((location, station_latitude, station_longitude))
+            stations.append(
+                {
+                    "station_id": str(location_id),
+                    "station_name": location_name,
+                    "region": location.get("locality"),
+                    "latitude": station_latitude,
+                    "longitude": station_longitude,
+                }
             )
+        for location_index, (location, station_latitude, station_longitude) in enumerate(
+            valid_locations
+        ):
+            location_id = location["id"]
+            location_name = location["name"]
+            try:
+                sensors = self._get_all_results(
+                    f"/locations/{location_id}/sensors", "location sensors"
+                )
+            except ProviderError as exc:
+                if exc.status_code in {401, 403}:
+                    raise
+                failed_station_requests.append(
+                    self._station_request_failure(
+                        location_id, location_name, "sensors", exc
+                    )
+                )
+                if exc.status_code == 429:
+                    unprocessed_station_ids.extend(
+                        str(remaining["id"])
+                        for remaining, _, _ in valid_locations[location_index + 1 :]
+                    )
+                    break
+                continue
             sensors_by_id = {
                 str(sensor["id"]): sensor
                 for sensor in sensors
@@ -121,9 +208,27 @@ class OpenAQClient:
                 and sensor.get("id") is not None
                 and not isinstance(sensor.get("id"), bool)
             }
-            latest = self._get_all_results(
-                f"/locations/{location_id}/latest", "latest measurements"
-            )
+            if not sensors_by_id:
+                continue
+            try:
+                latest = self._get_all_results(
+                    f"/locations/{location_id}/latest", "latest measurements"
+                )
+            except ProviderError as exc:
+                if exc.status_code in {401, 403}:
+                    raise
+                failed_station_requests.append(
+                    self._station_request_failure(
+                        location_id, location_name, "latest", exc
+                    )
+                )
+                if exc.status_code == 429:
+                    unprocessed_station_ids.extend(
+                        str(remaining["id"])
+                        for remaining, _, _ in valid_locations[location_index + 1 :]
+                    )
+                    break
+                continue
             for observation in latest:
                 if not isinstance(observation, dict):
                     continue
@@ -142,7 +247,27 @@ class OpenAQClient:
                 )
                 if normalized is not None:
                     measurements.append(normalized)
-        return measurements
+        return (
+            stations,
+            measurements,
+            failed_station_requests,
+            unprocessed_station_ids,
+        )
+
+    @staticmethod
+    def _station_request_failure(
+        station_id: Any,
+        station_name: Any,
+        endpoint: str,
+        error: ProviderError,
+    ) -> dict[str, Any]:
+        return {
+            "station_id": str(station_id),
+            "station_name": station_name,
+            "endpoint": endpoint,
+            "status_code": error.status_code,
+            "message": str(error),
+        }
 
     def _get_all_results(self, path: str, label: str) -> list[Any]:
         values: list[Any] = []
@@ -177,18 +302,15 @@ class OpenAQClient:
             try:
                 with self.opener(request, timeout=self.timeout_seconds) as response:
                     status = getattr(response, "status", 200)
-                    if status == 429 or status >= 500:
-                        if attempt < self.retries:
+                    if status >= 400:
+                        body = self._read_error_body(response)
+                        if (status == 429 or status >= 500) and attempt < self.retries:
                             self.sleep(self._retry_delay(response, attempt))
                             continue
                         raise ProviderError(
                             "openaq",
-                            f"OpenAQ returned HTTP {status} after retries.",
-                            502,
-                        )
-                    if status >= 400:
-                        raise ProviderError(
-                            "openaq", f"OpenAQ returned HTTP {status}.", 502
+                            self._http_error_message(status, body),
+                            status,
                         )
                     try:
                         payload = json.loads(response.read().decode("utf-8"))
@@ -200,22 +322,18 @@ class OpenAQClient:
                         raise ProviderError(
                             "openaq", "OpenAQ returned an invalid response object."
                         )
+                    self._wait_for_rate_limit_reset(response)
                     return payload
             except urllib.error.HTTPError as exc:
                 status = exc.code
                 retry_delay = self._retry_delay(exc, attempt)
+                body = self._read_error_body(exc)
                 exc.close()
                 if (status == 429 or status >= 500) and attempt < self.retries:
                     self.sleep(retry_delay)
                     continue
-                if status in {401, 403}:
-                    raise ProviderError(
-                        "openaq",
-                        "OpenAQ authentication failed. Verify OPENAQ_API_KEY.",
-                        502,
-                    ) from exc
                 raise ProviderError(
-                    "openaq", f"OpenAQ returned HTTP {status}.", 502
+                    "openaq", self._http_error_message(status, body), status
                 ) from exc
             except (TimeoutError, socket.timeout) as exc:
                 if attempt < self.retries:
@@ -237,13 +355,46 @@ class OpenAQClient:
                 ) from exc
         raise ProviderError("openaq", "OpenAQ request failed without a response.")
 
+    def _read_error_body(self, response: Any) -> str:
+        try:
+            body = response.read().decode("utf-8", "replace").strip()
+        except (AttributeError, OSError):
+            return ""
+        if self.api_key:
+            body = body.replace(self.api_key, "[redacted]")
+        return body[:1000]
+
+    def _http_error_message(self, status: int, body: str) -> str:
+        detail = f": {body}" if body else ""
+        if status in {401, 403}:
+            return (
+                f"OpenAQ authentication/authorization failed (HTTP {status}); "
+                f"verify the API key and account access{detail}"
+            )
+        if status == 429:
+            return f"OpenAQ rate limit exceeded (HTTP 429){detail}"
+        return f"OpenAQ returned HTTP {status}{detail}"
+
     def _retry_delay(self, response: Any, attempt: int) -> float:
-        retry_after = response.headers.get("Retry-After") if response else None
+        headers = response.headers if response else {}
+        retry_after = headers.get("Retry-After")
+        if retry_after is None:
+            retry_after = headers.get("X-RateLimit-Reset")
         try:
             delay = float(retry_after)
         except (TypeError, ValueError):
             delay = 0.25 * (2**attempt)
-        return min(max(delay, 0.0), 5.0)
+        return min(max(delay, 0.0), 3600.0)
+
+    def _wait_for_rate_limit_reset(self, response: Any) -> None:
+        headers = getattr(response, "headers", {})
+        try:
+            remaining = int(headers.get("X-RateLimit-Remaining"))
+            reset_seconds = float(headers.get("X-RateLimit-Reset"))
+        except (TypeError, ValueError):
+            return
+        if remaining <= 0 and reset_seconds > 0:
+            self.sleep(min(reset_seconds, 3600.0))
 
     @staticmethod
     def _results(payload: dict[str, Any], label: str) -> list[Any]:
@@ -592,12 +743,59 @@ class RealWorldDataProvider:
         self.network_monitor = network_monitor
         self.scheduler = scheduler
         self.logger = logger or logging.getLogger(__name__)
+        refresh_state = self._load_openaq_refresh_state()
         self.openaq_status = (
-            "configured"
-            if openaq_client.configured and latitude is not None and longitude is not None
+            "connected"
+            if refresh_state["refreshed_at"] is not None
+            and openaq_client.configured
+            and latitude is not None
+            and longitude is not None
+            else "configured"
+            if openaq_client.configured
+            and latitude is not None
+            and longitude is not None
             else "not_configured"
         )
         self.openaq_error: str | None = None
+        self.last_successful_openaq_refresh_at: str | None = refresh_state[
+            "refreshed_at"
+        ]
+        self.last_openaq_station_count: int | None = refresh_state["station_count"]
+        self.last_openaq_measurement_count: int | None = refresh_state[
+            "measurement_count"
+        ]
+
+    def _load_openaq_refresh_state(self) -> dict[str, Any]:
+        try:
+            raw_state = self.database.get_setting("openaq_refresh_state")
+        except KeyError:
+            return {
+                "refreshed_at": None,
+                "station_count": None,
+                "measurement_count": None,
+            }
+        try:
+            state = json.loads(raw_state)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("Stored OpenAQ refresh state is invalid JSON.") from exc
+        if not isinstance(state, dict):
+            raise RuntimeError("Stored OpenAQ refresh state must be an object.")
+        refreshed_at = state.get("refreshed_at")
+        station_count = state.get("station_count")
+        measurement_count = state.get("measurement_count")
+        if refreshed_at is not None and not isinstance(refreshed_at, str):
+            raise RuntimeError("Stored OpenAQ refresh timestamp is invalid.")
+        if any(
+            value is not None
+            and (isinstance(value, bool) or not isinstance(value, int) or value < 0)
+            for value in (station_count, measurement_count)
+        ):
+            raise RuntimeError("Stored OpenAQ refresh counts are invalid.")
+        return {
+            "refreshed_at": refreshed_at,
+            "station_count": station_count,
+            "measurement_count": measurement_count,
+        }
 
     def start(self) -> None:
         self.mqtt.start()
@@ -618,19 +816,56 @@ class RealWorldDataProvider:
                 503,
             )
         try:
-            measurements = self.openaq_client.fetch_measurements(
+            (
+                stations,
+                measurements,
+                failed_station_requests,
+                unprocessed_station_ids,
+            ) = self.openaq_client.fetch_locations_and_measurements_detailed(
                 latitude=self.latitude,
                 longitude=self.longitude,
                 radius_meters=self.radius_meters,
             )
             inserted = self.database.save_real_measurements(measurements)
-            self.openaq_status = "connected"
-            self.openaq_error = None
+            complete = not failed_station_requests and not unprocessed_station_ids
+            refreshed_at = (
+                datetime.now(timezone.utc).isoformat() if complete else None
+            )
+            if complete:
+                self.database.set_setting(
+                    "openaq_refresh_state",
+                    json.dumps(
+                        {
+                            "refreshed_at": refreshed_at,
+                            "station_count": len(stations),
+                            "measurement_count": len(measurements),
+                        },
+                        sort_keys=True,
+                    ),
+                )
+                self.openaq_status = "connected"
+                self.openaq_error = None
+                self.last_successful_openaq_refresh_at = refreshed_at
+                self.last_openaq_station_count = len(stations)
+                self.last_openaq_measurement_count = len(measurements)
+            else:
+                self.openaq_status = "partial"
+                self.openaq_error = (
+                    f"OpenAQ refresh was partial: {len(failed_station_requests)} "
+                    f"station requests failed; {len(unprocessed_station_ids)} "
+                    "stations were not processed. See the latest refresh details."
+                )
             return {
                 "source": "openaq",
+                "status": "complete" if complete else "partial",
+                "stations": stations,
+                "station_count": len(stations),
                 "fetched": len(measurements),
                 "inserted": inserted,
                 "duplicate_count": len(measurements) - inserted,
+                "refreshed_at": refreshed_at,
+                "failed_station_requests": failed_station_requests,
+                "unprocessed_station_ids": unprocessed_station_ids,
             }
         except ProviderError as exc:
             self.openaq_status = "error"
@@ -703,6 +938,18 @@ class RealWorldDataProvider:
                 if message is not None
             },
             "last_ingested_at": latest,
+            "openaq_search_center": (
+                {
+                    "latitude": self.latitude,
+                    "longitude": self.longitude,
+                    "radius_meters": self.radius_meters,
+                }
+                if self.latitude is not None and self.longitude is not None
+                else None
+            ),
+            "openaq_last_successful_refresh_at": self.last_successful_openaq_refresh_at,
+            "openaq_last_station_count": self.last_openaq_station_count,
+            "openaq_last_measurement_count": self.last_openaq_measurement_count,
             "last_metrics_refresh_at": infrastructure_status[
                 "last_metrics_refresh_at"
             ],

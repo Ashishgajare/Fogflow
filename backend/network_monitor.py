@@ -297,15 +297,30 @@ class RealNetworkMonitor:
         return {"measurement": saved, "source_mode": "real"}
 
     def list_interface_traffic(self) -> dict[str, Any]:
+        nodes = self.database.list_real_compute_nodes()
+        local_psutil_node = next(
+            (
+                node
+                for node in nodes
+                if node["metrics_provider"] == "windows_psutil"
+            ),
+            None,
+        )
         source_node = (
             self._node(self.source_node_id)
             if self.platform_name == "win32" and self.source_node_id
             else None
         )
-        if source_node and (
-            source_node["metrics_provider"] == "windows_psutil"
-            or source_node["exporter_type"] == "windows_exporter"
-        ):
+        if local_psutil_node is not None:
+            interfaces = self.database.list_real_network_interfaces(
+                local_psutil_node["node_id"]
+            )
+            for interface in interfaces:
+                interface["telemetry_status"] = self._freshness_status(
+                    interface["sampled_at"]
+                )
+            provenance = "windows_psutil"
+        elif source_node and source_node["exporter_type"] == "windows_exporter":
             interfaces = self.database.list_real_network_interfaces(
                 source_node["node_id"]
             )
@@ -313,7 +328,7 @@ class RealNetworkMonitor:
                 interface["telemetry_status"] = self._freshness_status(
                     interface["sampled_at"]
                 )
-            provenance = "windows_psutil"
+            provenance = "windows_exporter"
         else:
             interfaces = []
             for node in self.infrastructure.list_nodes()["nodes"]:
@@ -322,6 +337,10 @@ class RealNetworkMonitor:
                         "node_id": node["node_id"],
                         "node_name": node["name"],
                         "interface": "aggregate",
+                        "bytes_received": None,
+                        "bytes_sent": None,
+                        "packets_received": None,
+                        "packets_sent": None,
                         "bytes_received_per_second": node[
                             "network_receive_bytes_per_second"
                         ],
@@ -346,6 +365,15 @@ class RealNetworkMonitor:
         }
 
     def refresh_interface_traffic(self) -> dict[str, Any]:
+        if (
+            self.platform_name == "win32"
+            and self.infrastructure.local_psutil_provider is not None
+        ):
+            refreshed = self.infrastructure.refresh_local_windows_node()
+            return {
+                **self.list_interface_traffic(),
+                "refreshed_at": refreshed["refreshed_at"],
+            }
         if self.platform_name != "win32":
             refreshed = self.infrastructure.refresh_metrics()
             return {
@@ -355,7 +383,7 @@ class RealNetworkMonitor:
         if not self.source_node_id:
             raise ProviderError(
                 "network_monitor",
-                "Set NETWORK_PROBE_SOURCE_NODE_ID to a registered local Windows node.",
+                "No local Windows psutil provider is available for interface sampling.",
                 503,
             )
         node = self._node(self.source_node_id)
@@ -418,6 +446,8 @@ class RealNetworkMonitor:
                     "interface": name,
                     "bytes_received": counter.bytes_recv,
                     "bytes_sent": counter.bytes_sent,
+                    "packets_received": counter.packets_recv,
+                    "packets_sent": counter.packets_sent,
                     "bytes_received_per_second": received_rate,
                     "bytes_sent_per_second": sent_rate,
                     "sampled_at": now,

@@ -282,25 +282,25 @@ class SimulationDatabase:
                     ON benchmark_runs(created_at DESC);
                 """
             )
-            self._ensure_column(
+            SimulationDatabase._ensure_column(
                 connection,
                 "real_compute_nodes",
                 "exporter_type",
                 "TEXT NOT NULL DEFAULT 'node_exporter'",
             )
-            self._ensure_column(
+            SimulationDatabase._ensure_column(
                 connection,
                 "real_compute_nodes",
                 "metrics_provider",
                 "TEXT NOT NULL DEFAULT 'prometheus'",
             )
-            self._ensure_column(
+            SimulationDatabase._ensure_column(
                 connection,
                 "real_compute_node_metrics",
                 "network_receive_bytes_per_second",
                 "REAL",
             )
-            self._ensure_column(
+            SimulationDatabase._ensure_column(
                 connection,
                 "real_compute_node_metrics",
                 "network_transmit_bytes_per_second",
@@ -406,6 +406,78 @@ class SimulationDatabase:
                 "container-resource-telemetry-columns",
                 (),
             ),
+            (
+                5,
+                "real-network-interface-packet-counters",
+                (
+                    "ALTER TABLE real_network_interface_samples "
+                    "ADD COLUMN packets_received INTEGER",
+                    "ALTER TABLE real_network_interface_samples "
+                    "ADD COLUMN packets_sent INTEGER",
+                ),
+            ),
+            (
+                6,
+                "virtual-fog-lab-isolated-storage",
+                (
+                    """
+                    CREATE TABLE IF NOT EXISTS virtual_fog_nodes (
+                        node_id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL UNIQUE,
+                        hardware_profile TEXT NOT NULL,
+                        config_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        source_mode TEXT NOT NULL CHECK (source_mode = 'virtual'),
+                        experiment_type TEXT NOT NULL CHECK (
+                            experiment_type = 'REAL_SENSOR_SIMULATED_INFRASTRUCTURE'
+                        ),
+                        provenance TEXT NOT NULL CHECK (provenance = 'SIMULATED')
+                    )
+                    """,
+                    """
+                    CREATE TABLE IF NOT EXISTS virtual_fog_tasks (
+                        task_id TEXT PRIMARY KEY,
+                        measurement_id INTEGER NOT NULL,
+                        operation TEXT NOT NULL,
+                        task_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        source_mode TEXT NOT NULL CHECK (source_mode = 'virtual'),
+                        experiment_type TEXT NOT NULL CHECK (
+                            experiment_type = 'REAL_SENSOR_SIMULATED_INFRASTRUCTURE'
+                        ),
+                        provenance TEXT NOT NULL CHECK (provenance = 'SIMULATED'),
+                        UNIQUE (measurement_id, operation)
+                    )
+                    """,
+                    """
+                    CREATE TABLE IF NOT EXISTS virtual_fog_experiments (
+                        experiment_id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        experiment_type TEXT NOT NULL CHECK (
+                            experiment_type = 'REAL_SENSOR_SIMULATED_INFRASTRUCTURE'
+                        ),
+                        status TEXT NOT NULL,
+                        config_json TEXT NOT NULL,
+                        source_observations_json TEXT NOT NULL,
+                        results_json TEXT NOT NULL,
+                        started_at TEXT NOT NULL,
+                        ended_at TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        source_mode TEXT NOT NULL CHECK (source_mode = 'virtual'),
+                        provenance TEXT NOT NULL CHECK (provenance = 'SIMULATED')
+                    )
+                    """,
+                    "CREATE INDEX IF NOT EXISTS virtual_fog_experiments_created "
+                    "ON virtual_fog_experiments(created_at DESC, experiment_id DESC)",
+                    "CREATE INDEX IF NOT EXISTS virtual_fog_tasks_measurement "
+                    "ON virtual_fog_tasks(measurement_id, operation)",
+                ),
+            ),
+            (
+                7,
+                "virtual-fog-lab-metadata-compatibility",
+                (),
+            ),
         )
         applied = {
             int(row["version"])
@@ -416,8 +488,34 @@ class SimulationDatabase:
         for version, name, statements in migrations:
             if version in applied:
                 continue
-            for statement in statements:
-                connection.execute(statement)
+            if version == 7:
+                SimulationDatabase._ensure_column(
+                    connection,
+                    "virtual_fog_nodes",
+                    "experiment_type",
+                    "TEXT NOT NULL DEFAULT 'REAL_SENSOR_SIMULATED_INFRASTRUCTURE'",
+                )
+                SimulationDatabase._ensure_column(
+                    connection,
+                    "virtual_fog_nodes",
+                    "provenance",
+                    "TEXT NOT NULL DEFAULT 'SIMULATED'",
+                )
+                SimulationDatabase._ensure_column(
+                    connection,
+                    "virtual_fog_tasks",
+                    "experiment_type",
+                    "TEXT NOT NULL DEFAULT 'REAL_SENSOR_SIMULATED_INFRASTRUCTURE'",
+                )
+                SimulationDatabase._ensure_column(
+                    connection,
+                    "virtual_fog_tasks",
+                    "provenance",
+                    "TEXT NOT NULL DEFAULT 'SIMULATED'",
+                )
+            else:
+                for statement in statements:
+                    connection.execute(statement)
             connection.execute(
                 """
                 INSERT INTO schema_migrations (version, name, applied_at)
@@ -439,6 +537,218 @@ class SimulationDatabase:
         }
         if column not in existing:
             connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+    def save_virtual_fog_nodes(
+        self, nodes: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        with self.connection() as connection:
+            for node in nodes:
+                connection.execute(
+                    """
+                    INSERT INTO virtual_fog_nodes
+                        (node_id, name, hardware_profile, config_json,
+                         created_at, source_mode, experiment_type, provenance)
+                    VALUES (?, ?, ?, ?, ?, 'virtual', ?, 'SIMULATED')
+                    """,
+                    (
+                        node["node_id"],
+                        node["name"],
+                        node["hardware_profile"],
+                        json.dumps(node["config"]),
+                        node["created_at"],
+                        node["experiment_type"],
+                    ),
+                )
+            rows = connection.execute(
+                """
+                SELECT node_id, name, hardware_profile, config_json, created_at,
+                       source_mode, experiment_type, provenance
+                FROM virtual_fog_nodes ORDER BY name
+                """
+            ).fetchall()
+        return [
+            {
+                **dict(row),
+                "config": json.loads(row["config_json"]),
+            }
+            for row in rows
+        ]
+
+    def list_virtual_fog_nodes(self) -> list[dict[str, Any]]:
+        with self.connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT node_id, name, hardware_profile, config_json, created_at,
+                       source_mode, experiment_type, provenance
+                FROM virtual_fog_nodes ORDER BY name
+                """
+            ).fetchall()
+        return [
+            {
+                **dict(row),
+                "config": json.loads(row["config_json"]),
+            }
+            for row in rows
+        ]
+
+    def update_virtual_fog_nodes(
+        self, nodes: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        with self.connection() as connection:
+            for node in nodes:
+                cursor = connection.execute(
+                    """
+                    UPDATE virtual_fog_nodes
+                    SET hardware_profile = ?, config_json = ?
+                    WHERE node_id = ? AND source_mode = 'virtual'
+                    """,
+                    (
+                        node["hardware_profile"],
+                        json.dumps(node["config"]),
+                        node["node_id"],
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError(f"Virtual node {node['node_id']} was not found.")
+        return self.list_virtual_fog_nodes()
+
+    def clear_virtual_fog_nodes(self) -> int:
+        with self.connection() as connection:
+            cursor = connection.execute("DELETE FROM virtual_fog_nodes")
+        return cursor.rowcount
+
+    def create_virtual_fog_task(
+        self, task: dict[str, Any]
+    ) -> tuple[dict[str, Any], bool]:
+        with self.connection() as connection:
+            cursor = connection.execute(
+                """
+                INSERT OR IGNORE INTO virtual_fog_tasks
+                    (task_id, measurement_id, operation, task_json,
+                     created_at, source_mode, experiment_type, provenance)
+                VALUES (?, ?, ?, ?, ?, 'virtual', ?, 'SIMULATED')
+                """,
+                (
+                    task["task_id"],
+                    task["measurement_id"],
+                    task["operation"],
+                    json.dumps(task),
+                    task["created_at"],
+                    task["experiment_type"],
+                ),
+            )
+            row = connection.execute(
+                """
+                SELECT task_json FROM virtual_fog_tasks
+                WHERE measurement_id = ? AND operation = ?
+                """,
+                (task["measurement_id"], task["operation"]),
+            ).fetchone()
+        if row is None:
+            raise RuntimeError("Virtual task could not be read after persistence.")
+        return json.loads(row["task_json"]), cursor.rowcount == 1
+
+    def list_virtual_fog_tasks(
+        self, *, limit: int = 100, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        with self.connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT task_json FROM virtual_fog_tasks
+                ORDER BY created_at DESC, task_id DESC LIMIT ? OFFSET ?
+                """,
+                (limit, offset),
+            ).fetchall()
+        return [json.loads(row["task_json"]) for row in rows]
+
+    def clear_virtual_fog_tasks(self) -> int:
+        with self.connection() as connection:
+            cursor = connection.execute("DELETE FROM virtual_fog_tasks")
+        return cursor.rowcount
+
+    def get_virtual_fog_tasks(
+        self, task_ids: list[str]
+    ) -> list[dict[str, Any]]:
+        if not task_ids:
+            return []
+        placeholders = ",".join("?" for _ in task_ids)
+        with self.connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT task_json FROM virtual_fog_tasks
+                WHERE task_id IN ({placeholders})
+                ORDER BY created_at, task_id
+                """,
+                task_ids,
+            ).fetchall()
+        return [json.loads(row["task_json"]) for row in rows]
+
+    def save_virtual_fog_experiment(
+        self, experiment: dict[str, Any]
+    ) -> dict[str, Any]:
+        with self.connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO virtual_fog_experiments
+                    (experiment_id, name, experiment_type, status, config_json,
+                     source_observations_json, results_json, started_at,
+                     ended_at, created_at, source_mode, provenance)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'virtual', 'SIMULATED')
+                """,
+                (
+                    experiment["experiment_id"],
+                    experiment["name"],
+                    experiment["experiment_type"],
+                    experiment["status"],
+                    json.dumps(experiment["configuration"]),
+                    json.dumps(experiment["source_observations"]),
+                    json.dumps(experiment["results"]),
+                    experiment["started_at"],
+                    experiment["ended_at"],
+                    experiment["created_at"],
+                ),
+            )
+        return experiment
+
+    def list_virtual_fog_experiments(
+        self, *, limit: int = 100, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        with self.connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM virtual_fog_experiments
+                ORDER BY created_at DESC, experiment_id DESC LIMIT ? OFFSET ?
+                """,
+                (limit, offset),
+            ).fetchall()
+        return [self._decode_virtual_fog_experiment(dict(row)) for row in rows]
+
+    def get_virtual_fog_experiment(
+        self, experiment_id: str
+    ) -> dict[str, Any] | None:
+        with self.connection() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM virtual_fog_experiments WHERE experiment_id = ?
+                """,
+                (experiment_id,),
+            ).fetchone()
+        return (
+            self._decode_virtual_fog_experiment(dict(row))
+            if row is not None
+            else None
+        )
+
+    @staticmethod
+    def _decode_virtual_fog_experiment(
+        experiment: dict[str, Any]
+    ) -> dict[str, Any]:
+        experiment["configuration"] = json.loads(experiment.pop("config_json"))
+        experiment["source_observations"] = json.loads(
+            experiment.pop("source_observations_json")
+        )
+        experiment["results"] = json.loads(experiment.pop("results_json"))
+        return experiment
 
     def get_setting(self, key: str) -> str:
         with self.connection() as connection:
@@ -1470,12 +1780,15 @@ class SimulationDatabase:
                     """
                     INSERT INTO real_network_interface_samples
                         (node_id, interface, bytes_received, bytes_sent,
+                         packets_received, packets_sent,
                          bytes_received_per_second, bytes_sent_per_second,
                          sampled_at, provenance, source_mode)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'real')
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'real')
                     ON CONFLICT(node_id, interface) DO UPDATE SET
                         bytes_received = excluded.bytes_received,
                         bytes_sent = excluded.bytes_sent,
+                        packets_received = excluded.packets_received,
+                        packets_sent = excluded.packets_sent,
                         bytes_received_per_second =
                             excluded.bytes_received_per_second,
                         bytes_sent_per_second = excluded.bytes_sent_per_second,
@@ -1487,6 +1800,8 @@ class SimulationDatabase:
                         sample["interface"],
                         sample["bytes_received"],
                         sample["bytes_sent"],
+                        sample.get("packets_received"),
+                        sample.get("packets_sent"),
                         sample["bytes_received_per_second"],
                         sample["bytes_sent_per_second"],
                         sample["sampled_at"],
@@ -1500,6 +1815,7 @@ class SimulationDatabase:
         query = """
             SELECT s.node_id, n.name AS node_name, s.interface,
                    s.bytes_received, s.bytes_sent,
+                   s.packets_received, s.packets_sent,
                    s.bytes_received_per_second, s.bytes_sent_per_second,
                    s.sampled_at, s.provenance, s.source_mode
             FROM real_network_interface_samples s

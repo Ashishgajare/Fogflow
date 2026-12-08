@@ -1,5 +1,8 @@
 param(
-    [string]$RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+    [string]$RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
+    [string]$ApiUrl,
+    [string]$NodeId,
+    [string]$WorkerId
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,7 +22,7 @@ $taskName = 'FogFlow Native Worker'
 if (-not (Get-Command py.exe -ErrorAction SilentlyContinue)) {
     throw 'Python Launcher (py.exe) for Python 3.10 or newer is required.'
 }
-$pythonVersion = & py.exe -3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")'
+$pythonVersion = & py.exe -3 -c "import sys; print(str(sys.version_info.major) + '.' + str(sys.version_info.minor))"
 if ([version]$pythonVersion -lt [version]'3.10') {
     throw 'Python 3.10 or newer is required.'
 }
@@ -35,20 +38,55 @@ $pythonPath = Join-Path $installRoot '.venv\Scripts\python.exe'
 & $pythonPath -m pip install 'psutil>=6.0,<8.0'
 
 if (-not (Test-Path -LiteralPath $envPath)) {
-    $apiUrl = Read-Host 'FogFlow HTTPS API base URL'
-    if (-not $apiUrl.StartsWith('https://', [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Remote workers require an https:// API URL.'
+    if (-not $ApiUrl) {
+        $ApiUrl = Read-Host 'FogFlow API base URL (HTTPS, or HTTP on loopback only)'
     }
-    $nodeId = Read-Host 'Registered Real-World node ID'
-    $workerId = Read-Host 'Unique worker ID'
-    $secureRegistration = Read-Host 'One-time worker registration secret' -AsSecureString
-    $registrationPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureRegistration)
-    $registrationToken = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($registrationPointer)
+    $parsedApiUrl = $null
+    if (-not [Uri]::TryCreate($ApiUrl, [UriKind]::Absolute, [ref]$parsedApiUrl)) {
+        throw 'FogFlow API URL must be an absolute HTTP(S) URL.'
+    }
+    if ($parsedApiUrl.Scheme -notin @('http', 'https')) {
+        throw 'FogFlow API URL must use HTTP or HTTPS.'
+    }
+    $isLoopback = $false
+    if ($parsedApiUrl.Scheme -eq 'http') {
+        $isLoopback = $parsedApiUrl.Host -ieq 'localhost'
+        $ipAddress = $null
+        if ([Net.IPAddress]::TryParse($parsedApiUrl.Host, [ref]$ipAddress)) {
+            $isLoopback = [Net.IPAddress]::IsLoopback($ipAddress)
+        }
+        if (-not $isLoopback) {
+            throw 'Worker credentials require HTTPS except for loopback testing.'
+        }
+    }
+    if (-not $NodeId) {
+        $NodeId = Read-Host 'Registered Real-World node ID'
+    }
+    if (-not $WorkerId) {
+        $WorkerId = Read-Host 'Unique worker ID'
+    }
+
+    $registrationToken = $null
+    $localBackendEnv = Join-Path $RepositoryRoot 'backend\.env'
+    if ($isLoopback -and (Test-Path -LiteralPath $localBackendEnv -PathType Leaf)) {
+        foreach ($line in Get-Content -LiteralPath $localBackendEnv) {
+            if ($line -match '^\s*FOGFLOW_WORKER_REGISTRATION_TOKEN=(.*)\s*$') {
+                $registrationToken = $Matches[1].Trim()
+                break
+            }
+        }
+    }
+    $registrationPointer = [IntPtr]::Zero
+    if (-not $registrationToken) {
+        $secureRegistration = Read-Host 'One-time worker registration secret' -AsSecureString
+        $registrationPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureRegistration)
+        $registrationToken = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($registrationPointer)
+    }
     try {
         @(
-            "FOGFLOW_API_URL=$apiUrl"
-            "FOGFLOW_NODE_ID=$nodeId"
-            "FOGFLOW_WORKER_ID=$workerId"
+            "FOGFLOW_API_URL=$ApiUrl"
+            "FOGFLOW_NODE_ID=$NodeId"
+            "FOGFLOW_WORKER_ID=$WorkerId"
             "FOGFLOW_WORKER_REGISTRATION_TOKEN=$registrationToken"
             'FOGFLOW_WORKER_HEARTBEAT_INTERVAL=15'
             'FOGFLOW_WORKER_POLL_INTERVAL=3'
@@ -57,7 +95,9 @@ if (-not (Test-Path -LiteralPath $envPath)) {
     }
     finally {
         $registrationToken = $null
-        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($registrationPointer)
+        if ($registrationPointer -ne [IntPtr]::Zero) {
+            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($registrationPointer)
+        }
     }
 }
 

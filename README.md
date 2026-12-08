@@ -109,11 +109,11 @@ curl --fail https://fogflow.example.net/api/health
 
 The Nginx site redirects HTTP to HTTPS, proxies only `/api/` to loopback port 8000, and serves the React SPA from `/opt/fogflow/frontend/dist`. The browser uses a same-origin API URL. A developer's ignored `.env.local` file does not override the production API setting. If changing the deployment root, update the Nginx `root`.
 
-The supplied Nginx HTTPS site is private/VPN-only by default: it allows RFC1918/ULA and loopback client addresses and denies other clients. Add your VPN's client CIDRs to the allow-list if it uses other address ranges. Mode changes and protected Real-World reads and operations require the configured administrator bearer token; worker APIs use registration/per-worker tokens. Do not remove the private source restrictions or expose the site publicly unless an authenticated access gateway/SSO layer and correct trusted client-IP handling protect the entire UI/API. Configure VPN clients and remote workers to use the VPN/private route. The primary network ingress should be TCP 443 (and TCP 80 only for redirect/ACME validation). Do not publish backend port 8000, Prometheus port 9090, or worker registration/control paths directly. Restrict SSH to administrators. Allow central-server egress only to configured provider endpoints and private Prometheus.
+The supplied Nginx HTTPS site is private/VPN-only by default and denies other client addresses. Dashboard APIs are unauthenticated: do not remove the private source restrictions or expose the site publicly. If LAN access is deliberately enabled, allow only trusted client subnets through firewall rules. Configure VPN clients and remote workers to use the VPN/private route. The primary network ingress should be TCP 443 (and TCP 80 only for redirect/ACME validation). Do not publish backend port 8000, Prometheus port 9090, or worker registration/control paths directly. Restrict SSH to administrators. Allow central-server egress only to configured provider endpoints and private Prometheus.
 
 ### Windows fog-node installation and service control
 
-On each supported Windows fog node, install Python 3.10+ and run elevated PowerShell from the repository checkout. The installer copies only `worker_agent.py` and its allowlisted `task_handlers.py`, creates an isolated venv, installs psutil, prompts for the HTTPS API URL/node/worker IDs and one-time registration secret, protects worker state/configuration under `%ProgramData%\FogFlow`, and registers a startup Scheduled Task as `SYSTEM` with bounded restart recovery:
+On each supported Windows fog node, install Python 3.10+ and run elevated PowerShell from the repository checkout. The installer copies only `worker_agent.py` and its allowlisted `task_handlers.py`, creates an isolated venv, installs psutil, prompts for the API URL/node/worker IDs and one-time registration secret, protects worker state/configuration under `%ProgramData%\FogFlow`, and registers a startup Scheduled Task as `SYSTEM` with bounded restart recovery. Use HTTPS for remote nodes; plain HTTP is accepted only for loopback development:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
@@ -135,6 +135,15 @@ Start-ScheduledTask -TaskName 'FogFlow Native Worker'
 ```
 
 Open outbound TCP 443 from the worker to the central server. Do not expose the Flask/Gunicorn listener. Registration, heartbeat, task polling, task start, and result reporting use the existing authenticated worker API; remote workers reject plain HTTP except loopback testing.
+
+For a worker on the same Windows computer as the Flask backend, configure `FOGFLOW_WORKER_REGISTRATION_TOKEN` in the ignored `backend\.env`, restart Flask, then run the installer with the existing local psutil node ID. For an HTTP loopback URL, the installer reads the bootstrap token from `backend\.env` without displaying it:
+
+```powershell
+.\deploy\windows\install-worker.ps1 `
+  -ApiUrl "http://127.0.0.1:5000" `
+  -NodeId "windows-local-$env:COMPUTERNAME" `
+  -WorkerId "windows-local-$env:COMPUTERNAME-worker"
+```
 
 ### Linux fog-node installation and service control
 
@@ -165,28 +174,21 @@ Configure Prometheus using [deploy/prometheus/prometheus.yml](./deploy/prometheu
 
 Prometheus scrape targets are unauthenticated by default in this example. Do not expose exporter ports or Prometheus port 9090 to the public internet: place them on a private/VPN network and firewall them to only the Prometheus server/backend. Configure `PROMETHEUS_BEARER_TOKEN` on FogFlow if the Prometheus HTTP API requires bearer authentication. Windows Exporter is an optional `windows_exporter` job/metric provider (commonly port 9182) for remote Windows machines; it is not treated as Node Exporter. Install and configure the official Windows Exporter separately only when monitoring remote Windows nodes through Prometheus, confirm the actual instance label, and register it with exporter type Windows Exporter. Missing metrics are not synthesized.
 
-### Local Windows monitoring with psutil
+### Local dashboard security and Windows monitoring
 
 The FogFlow backend can monitor its own Windows host directly with the already-installed Python `psutil` dependency. Local monitoring does not require Windows Exporter, Prometheus, Docker, or a VM. When the dashboard is open in Real-World Mode on the backend computer, FogFlow automatically registers and refreshes the local node without an operator token. It records real CPU utilization and logical cores, total/available RAM and utilization, system-drive capacity/free space and utilization, and per-interface network byte counters. Interface rates are unavailable on the first sample and are calculated from subsequent real counter deltas. The local node reports `LIVE`, `STALE`, `OFFLINE`, or `UNKNOWN` using the existing freshness threshold. Provider provenance is `windows_psutil`.
 
-Token-free automatic monitoring is restricted to loopback requests to the Windows backend. Monitoring only runs while Real-World Mode is active. Windows Exporter remains optional for remote Windows hosts.
-
-### Local Trust Mode for Windows development
-
-Set the flag in the PowerShell terminal that starts the backend:
+The dashboard API has no operator-token authentication. The Flask development server binds to `127.0.0.1` by default, so the unauthenticated administrative API is reachable only from the same computer. Monitoring runs only while Real-World Mode is active. Windows Exporter remains optional for remote Windows hosts.
 
 ```powershell
-$env:FOGFLOW_LOCAL_TRUST_MODE = "true"
+# The default is loopback-only. Set this only if you intentionally need LAN access.
+$env:FOGFLOW_BIND_HOST = "0.0.0.0"
 backend\.venv\Scripts\python.exe backend\app.py
 ```
 
-The launcher binds Flask to `127.0.0.1` in this mode. Start the frontend with `npm --prefix frontend run dev` in a second terminal and open `http://localhost:5173` or `http://127.0.0.1:5173` using the address shown by Vite. The dashboard displays **LOCAL TRUST MODE** and allows mode changes, infrastructure management, Real-World scheduling, worker and execution administration, and benchmark reporting without an operator token.
+Start the frontend with `npm --prefix frontend run dev` in a second terminal and open the local Vite URL. If you bind to a LAN interface, every client that can reach the backend can change modes, alter infrastructure and tasks, cancel executions, and access or modify dashboard data. Use a trusted private network and firewall allow-list; do not expose this unauthenticated API to public networks or place it behind an unrestricted public proxy. The worker registration secret and individual worker bearer tokens remain separate and continue to protect worker endpoints.
 
-Local Trust Mode grants administrative access to any user or process that can make direct requests over loopback. The dashboard API checks the connection peer, request host, browser origin when present, and common forwarding headers. Keep Flask and Vite local and keep reverse proxies, SSH tunnels, and port forwarders away from this instance. A relay that makes remote traffic look like a direct localhost connection can inherit local privileges. The health check remains public, and the worker protocol still requires enrollment and per-worker credentials.
-
-Local Trust Mode defaults to `false`. Use that setting for remote deployments and keep the existing HTTPS, private-network, and operator-token configuration.
-
-### Ports, authentication, health, and troubleshooting
+### Ports, worker authentication, health, and troubleshooting
 
 | Port | Direction | Purpose | Exposure |
 |---|---|---|---|
@@ -199,7 +201,7 @@ Local Trust Mode defaults to `false`. Use that setting for remote deployments an
 | TCP 1883 or configured TLS MQTT port | backend to broker | Optional MQTT ingestion | Private network; use broker authentication/TLS |
 | TCP 5201 | FogFlow probe to destination | Explicitly triggered iperf3 test | Temporary/allow-listed; not required for worker service |
 
-Use `/api/health` for service reachability; it is not a readiness check for Prometheus/OpenAQ. Use `systemctl status fogflow.service`, `journalctl -u fogflow.service`, `systemctl status fogflow-worker.service`, and `journalctl -u fogflow-worker.service` on Linux. On Windows, run `deploy\windows\troubleshoot-worker.ps1` and inspect the Task Scheduler task result and `%ProgramData%\FogFlow\logs\worker.log`. Check HTTPS certificate trust, DNS/VPN/firewall reachability, exact registered worker/node IDs, worker token file ACLs, central admin/registration token configuration, and Prometheus target `UP` state. Never copy secrets into logs, frontend storage, Git, or shell history. Keep backend and database backups per the database maintenance section above.
+Use `/api/health` for service reachability; it is not a readiness check for Prometheus/OpenAQ. Use `systemctl status fogflow.service`, `journalctl -u fogflow.service`, `systemctl status fogflow-worker.service`, and `journalctl -u fogflow-worker.service` on Linux. On Windows, run `deploy\windows\troubleshoot-worker.ps1` and inspect the Task Scheduler task result and `%ProgramData%\FogFlow\logs\worker.log`. Check HTTPS certificate trust, DNS/VPN/firewall reachability, exact registered worker/node IDs, worker token file ACLs, worker registration secret configuration, and Prometheus target `UP` state. Never copy secrets into logs, frontend storage, Git, or shell history. Keep backend and database backups per the database maintenance section above.
 
 Deployment validation in this repository is limited to Windows-hosted automated tests and static/configuration checks. No central Linux host, public HTTPS endpoint, remote Windows/Linux fog node, or running Prometheus instance was available for end-to-end multi-machine validation; this documentation does not claim that such deployment was verified here.
 
@@ -209,33 +211,33 @@ Docker and Docker Compose are intentionally not installed, configured, or requir
 
 ## Operating modes
 
-The dashboard's operating-mode selector is backed by Flask and persisted in SQLite. `GET /api/mode` reads the selected mode and `GET /api/mode/status` reports the active provider and integration states. `PUT /api/mode` accepts `{"mode":"demo"}` or `{"mode":"real"}` and requires the `FOGFLOW_WORKER_ADMIN_TOKEN` bearer credential. Real-World sensor, node, network-link, and interface reads also require this operator credential. The selector and Real-World dashboards use the same password field in the application header; the token is kept in page memory only. The initial mode is Demo Mode.
+The dashboard's operating-mode selector is backed by Flask and persisted in SQLite. `GET /api/mode` reads the selected mode and `GET /api/mode/status` reports the active provider and integration states. `PUT /api/mode` accepts `{"mode":"demo"}` or `{"mode":"real"}`. Dashboard APIs do not require an operator token; keep the server bound to `127.0.0.1` unless you intentionally accept the LAN exposure described above. The initial mode is Demo Mode.
 
 Demo Mode retains the simulation and benchmark APIs. In Real-World Mode, those demo-only endpoints return `409 Conflict` instead of exposing simulated nodes, tasks, metrics, or benchmark data. Switching modes does not delete or reset demo runs or history; switching back makes the retained simulation data available again. Real-World Mode uses separate sensor and physical/cloud node storage. OpenAQ, MQTT, and Prometheus-backed infrastructure telemetry are available when configured. No demo values are presented as live telemetry.
 
 ## Real environmental monitoring
 
-Phase 2 adds an OpenAQ v3 client and optional MQTT ingestion. Configure the backend environment before starting Flask; `backend\.env.example` lists supported variables (Flask does not automatically load that file):
+The backend loads `backend\.env` at startup without overriding environment variables already set by the process. Copy `backend\.env.example` to `backend\.env`, add the private API key, then start or restart Flask. The `.env` file is ignored by Git and must never be committed. Existing configuration names are `OPENAQ_LATITUDE`, `OPENAQ_LONGITUDE`, and `OPENAQ_RADIUS_METERS`; no parallel `OPENAQ_SEARCH_*` settings are used.
 
 ```powershell
-$env:OPENAQ_API_KEY = "your OpenAQ API key"
-$env:OPENAQ_LATITUDE = "19.0760"
-$env:OPENAQ_LONGITUDE = "72.8777"
-$env:OPENAQ_RADIUS_METERS = "25000"
+Copy-Item backend\.env.example backend\.env
+notepad backend\.env
 ```
 
-Coordinates above are a search center only; stations are displayed at the coordinates returned by OpenAQ. The refresh operation searches the configured radius and fetches the latest measurements exposed for returned stations. It requires the OpenAQ API key; missing credentials, invalid responses, timeouts, rate limits, and provider errors are reported rather than replaced with demo data.
+Set `OPENAQ_API_KEY` in `backend\.env`; keep it on the backend only. The client uses the official `https://api.openaq.org/v3/` API and sends the key in the `X-API-Key` header. Refresh searches `GET /v3/locations` with the configured coordinates and radius, then requests each location's latest sensor values from `GET /v3/locations/{location_id}/latest`. Returned pollutant names, sensor/station identifiers, values, units, station coordinates, and source timestamps are stored through the existing `real_sensor_locations` and `real_sensor_measurements` tables. No synthetic data or Demo Mode readings are used.
+
+The Environmental Sensors view shows the configured search centre, station count/list, latest readings, provider status, and last successful refresh. A successful search with no locations is distinguished from locations that currently have no latest readings. Invalid/missing credentials, upstream authentication failures (401), rate limits (429), timeouts, and other provider errors are surfaced without logging or returning the API key.
 
 Optional MQTT ingestion is enabled only when `MQTT_HOST` is set. Configure `MQTT_PORT` and `MQTT_SENSOR_TOPIC` as needed. Sensor messages must be JSON objects containing `sensor_id`, `station_id`, `station_name`, `latitude`, `longitude`, `parameter`, `value`, `unit`, and a timezone-qualified ISO 8601 `timestamp`; `region` and `message_id` are optional. Invalid payloads are rejected and logged. Repeated readings are deduplicated by source/message identity.
 
 Real API endpoints (available only while Real-World Mode is active):
 
-- `POST /api/real/sensors/refresh` — fetch and persist current OpenAQ readings for the configured area; requires the administrator bearer token.
-- `GET /api/real/sensors/measurements?limit=100&offset=0&source=openaq&parameter=pm25` — retrieve stored provider measurements and station coordinates; requires the administrator bearer token.
+- `POST /api/real/sensors/refresh` — fetch and persist current OpenAQ readings for the configured area.
+- `GET /api/real/sensors/measurements?limit=100&offset=0&source=openaq&parameter=pm25` — retrieve stored provider measurements and station coordinates.
 - `POST /api/real/tasks/generate` — create a real task from `{"measurement_id":1,"operation":"air_quality_classification"}`. Supported operations are `air_quality_classification`, `anomaly_analysis`, and `trend_analysis`.
-- `GET /api/real/tasks?limit=100` — retrieve persisted Real-World task submissions; requires the administrator bearer token.
+- `GET /api/real/tasks?limit=100` — retrieve persisted Real-World task submissions.
 
-Protected Real-World sensor, infrastructure, network, task, scheduling, worker, and execution reads and operator control mutations require the administrator bearer token. The mode-switch API also requires this token. Worker registration instead uses the one-time registration secret, and worker heartbeats, polling, task starts, and result submission use per-worker bearer tokens. The frontend application-header token field applies the administrator credential to protected calls and keeps it in page memory only; applying or clearing a token resets token-scoped dashboard data.
+Dashboard APIs have no operator-token authentication, including mode switching, data reads, management actions, task and execution history, and benchmarking. Worker registration uses a separate one-time registration secret; worker heartbeats, polling, task starts, and result submission use per-worker bearer tokens.
 
 Measurements are stored separately from simulation tasks and are tagged `source_mode=real`. Database tables are `real_sensor_locations`, `real_sensor_measurements`, and `real_tasks`. A generated sensor task references the exact stored measurement and does not enter the Demo scheduler. Its resource profile is explicitly an **uncalibrated estimate**: fixed per-operation CPU-core, memory, and execution-time planning defaults (`unprofiled-operation-default-v1`), not values derived from pollutant concentration or claimed measurements. Profiling and calibrated sizing remain future work.
 
@@ -271,12 +273,12 @@ Use **Refresh infrastructure** to collect local Windows psutil metrics and query
 
 Real infrastructure endpoints (available only while Real-World Mode is active):
 
-- `GET /api/real/nodes` — registered physical/cloud nodes and their latest persisted provider metrics; requires the administrator bearer token.
-- `POST /api/real/nodes/local` — register/update this Windows backend host as a local psutil node; requires administrator authentication. No request body is accepted.
+- `GET /api/real/nodes` — registered physical/cloud nodes and their latest persisted provider metrics.
+- `POST /api/real/nodes/local` — register/update this Windows backend host as a local psutil node. No request body is accepted.
 - `POST /api/real/nodes/local/monitor` — idempotently register and collect this Windows host's local psutil metrics; no token, loopback-only, Real-World Mode only. The dashboard calls this automatically on the backend computer.
-- `POST /api/real/nodes` — register or update a node with `node_id`, `name`, `node_type` (`physical` or `cloud`), exact `node_exporter_instance` (the Prometheus `instance` label), optional `exporter_type` (`node_exporter` or `windows_exporter`, defaults to Node Exporter for existing clients), and optional `cadvisor_instance`; requires the administrator bearer token.
-- `DELETE /api/real/nodes/{node_id}` — remove a registration and its stored latest metrics; requires the administrator bearer token.
-- `POST /api/real/nodes/refresh` — collect local Windows psutil metrics and/or query Prometheus for registered exporter-backed nodes; requires the administrator bearer token.
+- `POST /api/real/nodes` — register or update a node with `node_id`, `name`, `node_type` (`physical` or `cloud`), exact `node_exporter_instance` (the Prometheus `instance` label), optional `exporter_type` (`node_exporter` or `windows_exporter`, defaults to Node Exporter for existing clients), and optional `cadvisor_instance`.
+- `DELETE /api/real/nodes/{node_id}` — remove a registration and its stored latest metrics.
+- `POST /api/real/nodes/refresh` — collect local Windows psutil metrics and/or query Prometheus for registered exporter-backed nodes.
 
 Infrastructure metadata and telemetry are stored separately in `real_compute_nodes` and `real_compute_node_metrics`, both tagged `source_mode=real`. `metrics_provider` identifies `prometheus` or `windows_psutil`; the node response exposes matching `metrics_provenance`. Per-interface counters are stored in `real_network_interface_samples` using `windows_psutil` provenance. Prometheus scrape configuration and exporters remain managed by your infrastructure; FogFlow only queries the configured Prometheus API and does not install or launch monitoring services.
 
@@ -299,17 +301,17 @@ Interface traffic uses the existing Prometheus Node Exporter rates for Linux nod
 
 Network endpoints (only available in Real-World Mode):
 
-- `GET /api/real/network/links` — latest connectivity and bandwidth measurement for each measured directed link; requires the administrator bearer token.
-- `POST /api/real/network/links/test` — explicitly ping a registered destination with `{"source_node_id":"fogflow-host","destination_node_id":"edge-01"}`; optional `count` and `timeout_ms` are bounded; requires the administrator bearer token.
-- `POST /api/real/network/bandwidth-test` — explicitly run iperf3 with source/destination IDs and optional `duration_seconds` (1–10); requires the administrator bearer token.
-- `GET /api/real/network/interfaces` — latest Windows psutil samples or Linux Prometheus-backed aggregate interface rates; requires the administrator bearer token.
-- `POST /api/real/network/interfaces/refresh` — sample local Windows counters, or refresh Prometheus infrastructure metrics on Linux; requires the administrator bearer token.
+- `GET /api/real/network/links` — latest connectivity and bandwidth measurement for each measured directed link.
+- `POST /api/real/network/links/test` — explicitly ping a registered destination with `{"source_node_id":"fogflow-host","destination_node_id":"edge-01"}`; optional `count` and `timeout_ms` are bounded.
+- `POST /api/real/network/bandwidth-test` — explicitly run iperf3 with source/destination IDs and optional `duration_seconds` (1–10).
+- `GET /api/real/network/interfaces` — latest Windows psutil samples or Linux Prometheus-backed aggregate interface rates.
+- `POST /api/real/network/interfaces/refresh` — sample local Windows counters, or refresh Prometheus infrastructure metrics on Linux.
 
 Measurements are persisted in `real_network_measurements` and Windows interface samples in `real_network_interface_samples`; all records carry `source_mode=real` and provenance. Deleting a registered node removes measurements involving it through foreign-key cascades. Demo Mode network simulation is unchanged and these endpoints are mode-gated.
 
 ## Real-World network-aware scheduling
 
-Phase 5 schedules an existing Real-World task with the same scheduler implementations used in Demo Mode; it does not duplicate or change those algorithms. Use `POST /api/real/tasks/{task_id}/schedule` with an existing algorithm ID, for example `{"algorithm":"adaptive_fog_cloud","required_disk_mb":0,"data_size_mb":0}`. `GET /api/real/scheduling/decisions` returns persisted decision records; `?task_id=...` filters them. Both task and decision reads require the administrator bearer token. Decisions retain the selected node, algorithm, normalized metrics snapshot, task requirements and calibration metadata, excluded-node reasons, candidate scores, timestamp, and metric/network provenance. A scheduled task's record is updated with its assigned node and decision ID.
+Phase 5 schedules an existing Real-World task with the same scheduler implementations used in Demo Mode; it does not duplicate or change those algorithms. Use `POST /api/real/tasks/{task_id}/schedule` with an existing algorithm ID, for example `{"algorithm":"adaptive_fog_cloud","required_disk_mb":0,"data_size_mb":0}`. `GET /api/real/scheduling/decisions` returns persisted decision records; `?task_id=...` filters them. Decisions retain the selected node, algorithm, normalized metrics snapshot, task requirements and calibration metadata, excluded-node reasons, candidate scores, timestamp, and metric/network provenance. A scheduled task's record is updated with its assigned node and decision ID.
 
 The common normalized node metric input is `LIVE` telemetry, `node_available=true`, CPU utilization and logical core count, total and available RAM, disk total/available, source timestamp, and provenance. Linux and remote Windows nodes use the existing Prometheus Node Exporter/Windows Exporter mappings. The registered local Windows node uses persisted local psutil samples, with `windows_psutil` provenance. Scheduling consumes these normalized stored measurements; it does not substitute an on-demand host sample or synthetic values.
 
@@ -319,8 +321,7 @@ Example PowerShell API requests (Real-World Mode must be active, with a register
 
 ```powershell
 $body = @{ algorithm = "adaptive_fog_cloud"; required_disk_mb = 0; data_size_mb = 0 } | ConvertTo-Json
-$headers = @{ Authorization = "Bearer $env:FOGFLOW_WORKER_ADMIN_TOKEN" }
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/tasks/real-task-1/schedule" -Headers $headers -ContentType "application/json" -Body $body
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:5000/api/real/tasks/real-task-1/schedule" -ContentType "application/json" -Body $body
 Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/real/scheduling/decisions?limit=100"
 ```
 
@@ -330,17 +331,16 @@ The current task resource profiles are explicitly uncalibrated operation default
 
 Phase 6 adds a native Python worker for Windows and Linux; it does not use Docker. Workers execute only the three predefined handlers (`air_quality_classification`, `anomaly_analysis`, and `trend_analysis`). The backend sends a measured sensor observation, not Python code or shell commands. Unsupported handlers and invalid parameters are rejected. The current classification handler reports `not_classified` because no calibrated, unit-specific criteria are configured; anomaly and trend handlers explicitly report when a single reading is insufficient.
 
-The worker registration API is disabled until `FOGFLOW_WORKER_REGISTRATION_TOKEN` is configured. Generate separate high-entropy registration and administrator secrets on the backend, and configure:
+The worker registration API is disabled until `FOGFLOW_WORKER_REGISTRATION_TOKEN` is configured. Generate a high-entropy one-time worker registration secret on the backend, and configure:
 
 ```powershell
 $env:FOGFLOW_WORKER_REGISTRATION_TOKEN = py -c "import secrets; print(secrets.token_urlsafe(32))"
-$env:FOGFLOW_WORKER_ADMIN_TOKEN = py -c "import secrets; print(secrets.token_urlsafe(32))"
 $env:FOGFLOW_WORKER_HEARTBEAT_TIMEOUT_SECONDS = "45"
 $env:FOGFLOW_WORKER_EXECUTION_TIMEOUT_SECONDS = "120"
 $env:FOGFLOW_WORKER_RETRY_LIMIT = "1"
 ```
 
-Keep the registration and administrator secrets private. `FOGFLOW_WORKER_ADMIN_TOKEN` authorizes mode changes, Real-World sensor/node/network reads, control actions, task creation and scheduling, task/decision/worker/execution reads, and cancellation; the dashboard asks for it in a password field and keeps it only in page memory. The worker registration secret is used only to enroll a new worker. The backend returns a random per-worker bearer credential once and stores only its SHA-256 hash. Workers use that bearer credential for heartbeats, polling, task start, and result submission. Their token and idempotency ledger are stored under `~/.fogflow` by default; restrict access to these files (especially on Windows).
+Keep the worker registration secret private and remove it after enrollment. Dashboard APIs do not use operator tokens. The registration secret is used only to enroll a new worker. The backend returns a random per-worker bearer credential once and stores only its SHA-256 hash. Workers use that bearer credential for heartbeats, polling, task start, and result submission. Their token and idempotency ledger are stored under `~/.fogflow` by default; restrict access to these files (especially on Windows).
 
 Register the host in the Real-World infrastructure registry first. A worker is bound to exactly one registered node, and only a fresh authenticated worker on the node selected by the existing scheduler can claim its task. Missing/offline workers make a node ineligible; scheduling does not dispatch to a substitute node. Worker heartbeat/resource snapshots are measured by psutil and include OS, CPU count/utilization, total/available RAM, and sample time. Linux Node Exporter/Prometheus remains the source of Linux infrastructure telemetry; local Windows infrastructure metrics use persisted `windows_psutil` samples, while Windows Exporter remains optional for remote Windows nodes. Resource profiles attached to sensor tasks remain estimates, not measured/calibrated requirements.
 
@@ -373,9 +373,9 @@ Worker and execution APIs (available only in Real-World Mode):
 - `POST /api/real/workers/{worker_id}/heartbeat` — authenticated psutil resource and heartbeat update.
 - `GET /api/real/workers/{worker_id}/tasks/next` — authenticated poll; atomically dispatches only work assigned to that worker.
 - `POST /api/real/workers/{worker_id}/tasks/{task_id}/start` and `/result` — authenticated lifecycle updates.
-- `GET /api/real/workers` and `GET /api/real/executions?limit=100` — administrator bearer token required to read worker health/results and persisted execution history for the dashboard.
-- `POST /api/real/executions/{task_id}/cancel` — administrator bearer token; queued/dispatched tasks can be cancelled. A running native process cannot be forcibly stopped remotely; worker-side timeout termination is supported.
-- `POST /api/real/tasks/generate` and `/api/real/tasks/{task_id}/schedule` — require the administrator bearer token in `Authorization: Bearer ...`.
+- `GET /api/real/workers` and `GET /api/real/executions?limit=100` — read worker health/results and persisted execution history without operator authentication.
+- `POST /api/real/executions/{task_id}/cancel` — queued/dispatched tasks can be cancelled without operator authentication. A running native process cannot be forcibly stopped remotely; worker-side timeout termination is supported.
+- `POST /api/real/tasks/generate` and `/api/real/tasks/{task_id}/schedule` — create and schedule tasks without operator authentication.
 
 Execution records persist the scheduling decision and algorithm, selected node/worker, lifecycle status (`QUEUED`, `DISPATCHED`, `RUNNING`, `COMPLETED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`), attempt count, timestamps, duration when reported, result/failure, resource observations, and Real-World provenance. Backend claims are atomic and task IDs are unique. A local SQLite worker ledger makes dispatches idempotent by attempt and reuses a completed result after a lost response; if a prior attempt is indeterminate, the worker reports failure rather than executing it again. Failed/terminated attempts may retry within the configured limit. Stale heartbeats and expired executions are reaped during execution-history reads and worker polling. A node with a registered worker record cannot currently be removed; a worker decommission workflow is not implemented so execution history cannot be orphaned.
 
@@ -387,7 +387,7 @@ In the Smart City Digital Twin, drag to pan, scroll to zoom, and select a marker
 
 - `GET /api/health` — health check.
 - `GET /api/mode` — return the persisted mode and active state.
-- `PUT /api/mode` — switch modes with `{"mode":"demo"}` or `{"mode":"real"}`; requires the configured administrator bearer token.
+- `PUT /api/mode` — switch modes with `{"mode":"demo"}` or `{"mode":"real"}`; no operator token is required.
 - `GET /api/mode/status` — return the active provider and integration status.
 - `GET /api/nodes` — configured nodes and calculated workload.
 - `POST /api/nodes/configure` — set `{"fog_node_count": 1}` through `{"fog_node_count": 75}` while the live simulation is idle and has no tasks; the single cloud server remains configured.
@@ -396,6 +396,21 @@ In the Smart City Digital Twin, drag to pan, scroll to zoom, and select a marker
 - `POST /api/tasks/generate` — generate deterministic template tasks with `{"count": 3}`, or submit explicit tasks with `{"tasks": [...]}`. A task has `source_sensor_id`, `task_type`, `cpu_demand`, and `data_size_mb`, with optional `priority` (1–10) and `deadline_seconds`.
 - `POST /api/simulation/start` — optional JSON `{"workload":"normal","algorithm":"adaptive_fog_cloud"}`. Preset workloads are `light`, `normal`, `heavy`, or `extreme`; their arrival rates are 1, 4, 10, and 20 tasks per simulated second. For a custom rate, use `{"workload":"manual","manual_tasks_per_minute":1200}`; values must be integers from 1 to 10,000. Group 1 live algorithms are `round_robin`, `weighted_round_robin`, `least_loaded`, and `adaptive_fog_cloud`. Group 2 adds `fuzzy_logic`, `topsis`, `ant_colony`, and `particle_swarm`. The `adaptive_fog_cloud` identifier is displayed as **Weighted Sum Model (WSM)**: it minimizes a normalized weighted sum of response time, projected utilization, and estimated completion time. Its weights can be overridden with a `weights` object whose `response_time`, `utilization`, and `completion_time` values sum to 1. Fuzzy Logic uses rules over latency, utilization, and deadline urgency; TOPSIS ranks nodes against ideal and anti-ideal alternatives; ACO uses pheromone-guided candidate exploration and reinforcement; PSO searches the discrete eligible-node choices using the WSM cost objective.
 - `POST /api/simulation/pause`, `POST /api/simulation/resume`, and `POST /api/simulation/reset` — control simulation state. Pause/resume/reset accept an empty body. Reset clears live state while preserving the previous run, task records, allocation decisions, and experiment summary in SQLite.
+
+## Virtual Fog Lab
+
+Virtual Fog Lab is a separate simulated workspace available in the sidebar in either operating mode. It creates persistent `vnode-*` devices with homogeneous, heterogeneous, or edge-cloud profiles, then generates workloads only from stored OpenAQ measurements. It never writes virtual nodes to `real_compute_nodes`, creates real worker executions, or replaces missing sensor observations with Demo data. Operation resource profiles use operation complexity and the serialized size/count of the actual selected observations; they remain explicitly uncalibrated until handler measurements are available.
+
+The lab discovers its algorithm list from the existing scheduler registry (`round_robin`, `weighted_round_robin`, `least_loaded`, `adaptive_fog_cloud` / WSM, `fuzzy_logic`, `topsis`, `ant_colony`, and `particle_swarm`). Matched repetitions reset virtual-node state and use the same task order, selected devices, seed, and initial configuration. Eligibility is common to all schedulers and uses available CPU, RAM, storage, bandwidth, and node status. Tasks can execute in bounded concurrent batches; resources are reserved before execution and released when measured handler execution completes. Candidate capacities and reservation/release events are persisted per task. There are no random mid-run node failures or forced rejection rates; a workload that fits every selected node is correctly reported as fully accepted. The allowlisted physical task handlers currently provide input validation but return placeholder analysis results, so Virtual Fog Lab computes actual classifications, anomaly scores, trends, regional statistics, and sensor processing in its isolated adapter. Processing duration and scheduling overhead are measured with `perf_counter`; host CPU/RAM observations are kept separate from simulated virtual-node utilization. PM concentration bands are descriptive and explicitly not a regulatory AQI.
+
+- `GET /api/virtual-fog/nodes`, `POST /api/virtual-fog/nodes/generate`, `POST /api/virtual-fog/nodes/regenerate`, and `DELETE /api/virtual-fog/nodes` — list, generate, reproducibly regenerate, or clear virtual-device configurations. Clearing devices preserves generated tasks and saved experiments.
+- `GET /api/virtual-fog/observations` — list persisted OpenAQ readings available as real inputs.
+- `GET /api/virtual-fog/tasks`, `POST /api/virtual-fog/tasks/generate`, and `DELETE /api/virtual-fog/tasks` — list, generate, or clear generated Virtual Fog Lab tasks. Task generation accepts `observations_per_task` (1–500; default 1) and includes only matching persisted OpenAQ records. Clearing tasks does not delete saved experiment reports or real sensor readings.
+- `GET /api/virtual-fog/algorithms` — discover the existing scheduler IDs and display labels.
+- `POST /api/virtual-fog/experiments` — run one or more existing algorithms on the same selected workload/devices for 1–10 repetitions; actual processing repetitions are bounded and execute computation without sleeps. `concurrent_tasks` controls measured parallel execution (1–20; default 1); resource overrides are explicit eligibility requirements, not measured consumption.
+- `GET /api/virtual-fog/experiments`, `GET /api/virtual-fog/experiments/<id>`, and `GET /api/virtual-fog/experiments/<id>/results.csv` — browse dedicated virtual experiment reports, task-level eligibility/results, timing, resource observations, and CSV.
+
+Virtual-only additive tables are `virtual_fog_nodes`, `virtual_fog_tasks`, and `virtual_fog_experiments`. Schema migration version 6 created these tables; version 7 adds missing metadata columns for older installations without changing existing virtual rows or Demo/Real-World records. The current execution/report expansion is stored in existing JSON columns and does not require another schema migration.
 
 The SQLite database is created at `backend\instance\fogflow.sqlite3`. To change node capacities, rates, latency, availability, database path, or adaptive weights, pass `NODE_CONFIGS`, `DATABASE`, or `ADAPTIVE_WEIGHTS` in the Flask app configuration before creating the app.
 
@@ -408,6 +423,7 @@ FogFlow uses one SQLite database file for the backend. Demo and Real-World data 
 | `simulation_runs`, `tasks`, `allocation_decisions`, `experiment_results` | Demo simulation, task, scheduler-decision, and experiment history. Tasks reference their run; decisions reference both run and task. Preserved by telemetry cleanup. |
 | `benchmark_runs` | Demo benchmark configuration, progress, and results. Preserved by telemetry cleanup. |
 | `real_benchmark_experiments` | Immutable snapshots and aggregate results for reports built from persisted terminal Real-World worker executions. |
+| `virtual_fog_nodes`, `virtual_fog_tasks`, `virtual_fog_experiments` | Isolated virtual devices, tasks sourced from actual sensor observations, and `SIMULATED` experiment results. Never used for physical infrastructure or worker dispatch. |
 | `app_settings`, `schema_migrations` | Application settings and additive migration ledger. |
 | `real_sensor_locations`, `real_sensor_measurements` | Real sensor/station identity and provider readings, with source, units, source timestamp, ingestion timestamp, and `source_mode`. Cleanup can remove expired readings only when no Real-World task references them; station identities remain. |
 | `real_tasks`, `real_scheduling_decisions`, `real_task_executions` | Real task submission, scheduling snapshot/explanation, and worker execution history. Foreign keys preserve relationships; cleanup never deletes these records. Execution records now also store `source_mode='real'`. |
@@ -463,9 +479,9 @@ The benchmark form defaults to 60 simulated seconds, a normal workload, all nine
 
 Benchmark result definitions use consistent units: response times are completion minus arrival for successfully completed tasks; throughput is completed tasks per configured simulated second; average node utilization is each node's task-processing seconds divided by experiment makespan, averaged across nodes; load imbalance is the population standard deviation of those node utilization percentages; failed tasks are interrupted by simulated node outages, while rejected tasks have no eligible node due to availability, capacity, or deadline constraints (the comparison's failure total includes both); deadline misses include deadline-based rejections and tardy completions; cloud offloading is cloud-assigned tasks divided by generated tasks; makespan ends at the last completion after the workload horizon. Scheduler overhead is benchmark-process wall-clock time around scheduler calls; it is not simulated task completion time. Configured network latency is an estimate; packet loss, bandwidth, and RAM utilization are not measured by the Demo benchmark and remain unavailable. Every Demo result is explicitly labeled simulated, including its task execution and infrastructure utilization.
 
-Real-World reports are deliberately observational rather than live comparative benchmark runs: an authenticated operator selects task IDs that already have terminal worker executions, and FogFlow snapshots their persisted scheduling decisions, actual execution duration/status, worker CPU/RAM observations, and available node/network input provenance. Creating a report never schedules or executes tasks. Algorithms are grouped only to summarize the selected observations; workloads and infrastructure conditions may differ, so the report must not be used to claim a controlled algorithm ranking. Missing and unverified measurements stay unavailable. Scheduling overhead is `NOT_RECORDED` in these records.
+Real-World reports are deliberately observational rather than live comparative benchmark runs: a user selects task IDs that already have terminal worker executions, and FogFlow snapshots their persisted scheduling decisions, actual execution duration/status, worker CPU/RAM observations, and available node/network input provenance. Creating a report never schedules or executes tasks. Algorithms are grouped only to summarize the selected observations; workloads and infrastructure conditions may differ, so the report must not be used to claim a controlled algorithm ranking. Missing and unverified measurements stay unavailable. Scheduling overhead is `NOT_RECORDED` in these records.
 
-Real-World benchmark endpoints require `Authorization: Bearer <FOGFLOW_WORKER_ADMIN_TOKEN>` and Real-World Mode:
+Real-World benchmark endpoints are available in Real-World Mode without operator authentication:
 
 - `GET /api/real/benchmarks` — list saved observation reports.
 - `POST /api/real/benchmarks` — snapshot terminal persisted executions with `{"name":"December observations","task_ids":["real-task-1","real-task-2"]}`. Returns `409` if any requested task lacks a terminal Real-World execution.
@@ -539,16 +555,14 @@ not live validation.
 | 10 — Benchmarking | IMPLEMENTED, AUTOMATED TESTED — deterministic Demo comparison and persisted Real-World observation reports/CSV. LIVE VERIFIED: PENDING — no live worker dataset was used for a Real-World performance report. |
 | 11 — Final audit | LOCALLY VERIFIED for tests/build/database checks listed below. One MEDIUM access-control finding was remediated and covered by an unauthenticated-request regression test; no CRITICAL/HIGH issue was verified. External/live validation remains pending. |
 
-### Security audit and remaining finding
+### Dashboard API security model
 
-An independent security review found no verified CRITICAL or HIGH issue and
-identified one **MEDIUM** access-control issue: `PUT /api/mode` and several
-mode-gated Real-World reads lacked operator authentication. The verified issue
-was remediated: mode changes and Real-World sensor, node, network-link, and
-network-interface reads now require `FOGFLOW_WORKER_ADMIN_TOKEN`; regression
-tests verify requests without the token are rejected. The supplied Nginx
-configuration still limits network access by default; network restriction is
-defense in depth and is not a replacement for API authorization.
+Dashboard operator-token authentication has been intentionally removed. The Flask development server
+defaults to `127.0.0.1`; changing the bind host exposes full dashboard
+administration to reachable clients and must be limited to a trusted private
+network with firewall rules. This API must not be exposed to public networks.
+Worker registration and per-worker bearer authentication remain enforced
+independently.
 
 Worker task execution is allowlisted and does not accept shell commands or
 uploaded code. Workers are native processes, not OS sandboxes: handlers inherit

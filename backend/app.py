@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import sys
 
+from dotenv import load_dotenv
 from flask import Flask, jsonify
 from flask_cors import CORS
 
@@ -22,7 +23,11 @@ from simulation.benchmark import BenchmarkManager
 from simulation.database import SimulationDatabase
 from simulation.engine import SimulationEngine
 from simulation.routes import api
+from simulation.virtual_fog_lab import VirtualFogLab
 from worker_service import WorkerService
+
+
+load_dotenv(Path(__file__).with_name(".env"), override=False)
 
 
 def create_app(test_config: dict | None = None) -> Flask:
@@ -81,10 +86,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         FOGFLOW_WORKER_REGISTRATION_TOKEN=os.environ.get(
             "FOGFLOW_WORKER_REGISTRATION_TOKEN"
         ),
-        FOGFLOW_WORKER_ADMIN_TOKEN=os.environ.get("FOGFLOW_WORKER_ADMIN_TOKEN"),
-        FOGFLOW_LOCAL_TRUST_MODE=(
-            os.environ.get("FOGFLOW_LOCAL_TRUST_MODE", "").strip().lower() == "true"
-        ),
+        FOGFLOW_BIND_HOST=os.environ.get("FOGFLOW_BIND_HOST", "127.0.0.1"),
         FOGFLOW_WORKER_HEARTBEAT_TIMEOUT_SECONDS=_environment_integer(
             "FOGFLOW_WORKER_HEARTBEAT_TIMEOUT_SECONDS", 45
         ),
@@ -105,10 +107,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         raise RuntimeError(
             "Worker heartbeat/execution timeouts must be positive and retry limit non-negative."
         )
-    for token_key in (
-        "FOGFLOW_WORKER_REGISTRATION_TOKEN",
-        "FOGFLOW_WORKER_ADMIN_TOKEN",
-    ):
+    for token_key in ("FOGFLOW_WORKER_REGISTRATION_TOKEN",):
         token_value = app.config.get(token_key)
         if token_value and len(token_value) < 32:
             raise RuntimeError(f"{token_key} must contain at least 32 characters.")
@@ -126,6 +125,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     )
 
     database = SimulationDatabase(app.config["DATABASE"])
+    virtual_fog_lab = VirtualFogLab(database)
     benchmarks = BenchmarkManager(
         database=database,
         node_configs=app.config["NODE_CONFIGS"],
@@ -222,6 +222,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         retry_limit=app.config["FOGFLOW_WORKER_RETRY_LIMIT"],
     )
     app.extensions["fogflow_database"] = database
+    app.extensions["fogflow_virtual_fog_lab"] = virtual_fog_lab
     app.extensions["fogflow_engine"] = engine
     app.extensions["fogflow_benchmarks"] = benchmarks
     app.extensions["fogflow_infrastructure"] = infrastructure
@@ -282,11 +283,7 @@ app = create_app()
 
 if __name__ == "__main__":
     app.run(
-        host=(
-            "127.0.0.1"
-            if app.config["FOGFLOW_LOCAL_TRUST_MODE"]
-            else os.environ.get("FOGFLOW_BIND_HOST", "127.0.0.1")
-        ),
+        host=app.config["FOGFLOW_BIND_HOST"],
         port=_environment_integer("FOGFLOW_PORT", 5000),
         debug=False,
     )

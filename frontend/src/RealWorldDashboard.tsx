@@ -4,8 +4,7 @@ import type {
   ModeStatusResponse,
   RealComputeNode,
   RealMeasurement,
-  RealNetworkInterface,
-  RealNetworkLink,
+  RealMonitoringStation,
   RealSchedulingDecision,
   RealTaskExecution,
   RealTask,
@@ -16,22 +15,15 @@ import {
   generateRealTask,
   getRealExecutions,
   getRealSchedulingDecisions,
-  getRealTasks,
   getModeStatus,
-  getRealNetworkInterfaces,
-  getRealNetworkLinks,
   registerRealNode,
   getRealNodes,
   refreshRealNodeMetrics,
   refreshLocalRealMonitoring,
-  refreshRealNetworkInterfaces,
   refreshRealMeasurements,
   removeRealNode,
-  runRealBandwidthTest,
   scheduleRealTask,
-  testRealNetworkLink,
 } from './api'
-import RealBenchmarkPanel from './RealBenchmarkPanel'
 import {
   Map as MapCN,
   MapControls,
@@ -42,8 +34,6 @@ import {
 import './RealWorldDashboard.css'
 
 interface RealWorldDashboardProps {
-  adminToken: string
-  hasAdminAccess: boolean
   status: ModeStatusResponse | null
   measurements: RealMeasurement[]
   computeNodes: RealComputeNode[]
@@ -145,19 +135,7 @@ function getFreshness(timestamp: string): 'fresh' | 'stale' {
   return Date.now() - parsed.getTime() <= FRESHNESS_WINDOW_MS ? 'fresh' : 'stale'
 }
 
-function isLocalBrowserHost(): boolean {
-  const hostname = window.location.hostname
-  return (
-    hostname === 'localhost' ||
-    hostname === '::1' ||
-    hostname === '[::1]' ||
-    /^127(?:\.\d{1,3}){3}$/.test(hostname)
-  )
-}
-
 function RealWorldDashboard({
-  adminToken,
-  hasAdminAccess,
   status,
   measurements,
   computeNodes,
@@ -169,6 +147,10 @@ function RealWorldDashboard({
   onError,
 }: RealWorldDashboardProps) {
   const [parameter, setParameter] = useState('all')
+  const [showAllMeasurements, setShowAllMeasurements] = useState(false)
+  const [refreshedStations, setRefreshedStations] = useState<
+    RealMonitoringStation[]
+  >([])
   const [selectedStationId, setSelectedStationId] = useState<string | null>(null)
   const [operation, setOperation] = useState<string>(OPERATIONS[0][0])
   const [createdTask, setCreatedTask] = useState<RealTask | null>(null)
@@ -180,14 +162,11 @@ function RealWorldDashboard({
     useState<RealSchedulingDecision | null>(null)
   const [workers, setWorkers] = useState<RealWorker[]>([])
   const [executions, setExecutions] = useState<RealTaskExecution[]>([])
-  const [submittedTasks, setSubmittedTasks] = useState<RealTask[]>([])
   const [schedulingDecisions, setSchedulingDecisions] = useState<
     RealSchedulingDecision[]
   >([])
-  const [hasMoreTasks, setHasMoreTasks] = useState(false)
   const [hasMoreExecutions, setHasMoreExecutions] = useState(false)
   const [hasMoreDecisions, setHasMoreDecisions] = useState(false)
-  const [executionAccess, setExecutionAccess] = useState(false)
   const [busy, setBusy] = useState(false)
   const [nodeId, setNodeId] = useState('')
   const [nodeName, setNodeName] = useState('')
@@ -196,10 +175,6 @@ function RealWorldDashboard({
     useState<'node_exporter' | 'windows_exporter'>('node_exporter')
   const [nodeExporterInstance, setNodeExporterInstance] = useState('')
   const [cadvisorInstance, setCadvisorInstance] = useState('')
-  const [networkLinks, setNetworkLinks] = useState<RealNetworkLink[]>([])
-  const [networkInterfaces, setNetworkInterfaces] = useState<RealNetworkInterface[]>([])
-  const [probeSourceNodeId, setProbeSourceNodeId] = useState<string | null>(null)
-  const [destinationNodeId, setDestinationNodeId] = useState('')
   const parameters = useMemo(
     () => [...new Set(measurements.map((measurement) => measurement.parameter))].sort(),
     [measurements],
@@ -211,8 +186,17 @@ function RealWorldDashboard({
         : measurements.filter((measurement) => measurement.parameter === parameter),
     [measurements, parameter],
   )
+  const visibleMeasurements = showAllMeasurements
+    ? filteredMeasurements
+    : filteredMeasurements.slice(0, 7)
   const stations = useMemo(() => {
     const byId = new Map<string, MonitoringStation>()
+    for (const station of refreshedStations) {
+      byId.set(station.station_id, {
+        ...station,
+        measurement_count: 0,
+      })
+    }
     for (const measurement of filteredMeasurements) {
       const current = byId.get(measurement.station_id)
       if (current) {
@@ -228,8 +212,10 @@ function RealWorldDashboard({
         })
       }
     }
-    return [...byId.values()]
-  }, [filteredMeasurements])
+    return [...byId.values()].sort((left, right) =>
+      left.station_name.localeCompare(right.station_name),
+    )
+  }, [filteredMeasurements, refreshedStations])
   const selectedStation = stations.find(
     (station) => station.station_id === selectedStationId,
   )
@@ -245,7 +231,12 @@ function RealWorldDashboard({
         stations.reduce((sum, station) => sum + station.latitude, 0) /
           stations.length,
       ]
-    : null
+    : status?.openaq_search_center
+      ? [
+          status.openaq_search_center.longitude,
+          status.openaq_search_center.latitude,
+        ]
+      : null
   const latestMeasurementTime = measurements.reduce<string | null>(
     (latest, measurement) =>
       latest === null || measurement.timestamp_utc > latest
@@ -268,14 +259,6 @@ function RealWorldDashboard({
       ? 'not_configured'
       : value ?? 'unknown'
   }
-  const probeDestinations = computeNodes.filter(
-    (node) => node.node_id !== probeSourceNodeId,
-  )
-  const activeDestinationNodeId = probeDestinations.some(
-    (node) => node.node_id === destinationNodeId,
-  )
-    ? destinationNodeId
-    : probeDestinations[0]?.node_id ?? ''
   const workerByNode = useMemo(
     () => new Map(workers.map((worker) => [worker.node_id, worker])),
     [workers],
@@ -296,16 +279,12 @@ function RealWorldDashboard({
     ]
     computeNodesRef.current = updatedNodes
     onComputeNodesChange(updatedNodes)
-    if (result.probe_source_node_id) {
-      setProbeSourceNodeId(result.probe_source_node_id)
-    }
     onStatusChange(await getModeStatus())
   }, [onComputeNodesChange, onStatusChange])
 
   useEffect(() => {
     if (
       status?.mode !== 'real' ||
-      !isLocalBrowserHost() ||
       status.integrations.windows_psutil === 'not_supported'
     ) {
       return
@@ -338,13 +317,11 @@ function RealWorldDashboard({
   ])
 
   const cancelExecution = async (execution: RealTaskExecution) => {
-    if (!hasAdminAccess) return
     setBusy(true)
     onError(null)
     try {
       const response = await cancelRealExecution(
         execution.task_id,
-        adminToken.trim(),
       )
       setExecutions((current) =>
         current.map((item) =>
@@ -365,32 +342,9 @@ function RealWorldDashboard({
   }
 
   useEffect(() => {
-    if (!hasAdminAccess) return
     let active = true
-    const refreshNetworkReadings = async () => {
-      try {
-        const [linksResult, interfacesResult] = await Promise.all([
-          getRealNetworkLinks(adminToken.trim()),
-          getRealNetworkInterfaces(adminToken.trim()),
-        ])
-        if (active) {
-          setNetworkLinks(linksResult.links)
-          setProbeSourceNodeId(linksResult.probe_source_node_id)
-          setNetworkInterfaces(interfacesResult.interfaces)
-        }
-      } catch (networkError: unknown) {
-        if (active) {
-          onError(
-            networkError instanceof Error
-              ? networkError.message
-              : 'Could not load real network monitoring data.',
-          )
-        }
-      }
-    }
-    void refreshNetworkReadings()
     const timer = window.setInterval(() => {
-      void getRealNodes(adminToken.trim())
+      void getRealNodes()
         .then((result) => {
           if (active) onComputeNodesChange(result.nodes)
         })
@@ -403,31 +357,25 @@ function RealWorldDashboard({
             )
           }
         })
-      void refreshNetworkReadings()
     }, 15_000)
     return () => {
       active = false
       window.clearInterval(timer)
     }
-  }, [adminToken, hasAdminAccess, onComputeNodesChange, onError])
+  }, [onComputeNodesChange, onError])
 
   useEffect(() => {
-    if (!executionAccess || !hasAdminAccess) return
     let active = true
     const refreshExecutions = async () => {
       try {
-        const [result, taskResult, decisionResult] = await Promise.all([
-          getRealExecutions(adminToken.trim()),
-          getRealTasks(adminToken.trim()),
-          getRealSchedulingDecisions(adminToken.trim()),
+        const [result, decisionResult] = await Promise.all([
+          getRealExecutions(),
+          getRealSchedulingDecisions(),
         ])
         if (active) {
           setWorkers(result.workers)
           setExecutions((current) =>
             mergeRecent(result.executions, current, (item) => item.task_id),
-          )
-          setSubmittedTasks((current) =>
-            mergeRecent(taskResult.tasks, current, (item) => item.task_id),
           )
           setSchedulingDecisions((current) =>
             mergeRecent(
@@ -436,19 +384,15 @@ function RealWorldDashboard({
               (item) => item.decision_id,
             ),
           )
-          setHasMoreTasks(taskResult.tasks.length === 100)
           setHasMoreExecutions(result.executions.length === 100)
           setHasMoreDecisions(decisionResult.decisions.length === 100)
           setSchedulingDecision(decisionResult.decisions[0] ?? null)
         }
       } catch (executionError: unknown) {
         if (active) {
-          setExecutionAccess(false)
           setWorkers([])
           setExecutions([])
-          setSubmittedTasks([])
           setSchedulingDecisions([])
-          setHasMoreTasks(false)
           setHasMoreExecutions(false)
           setHasMoreDecisions(false)
           onError(
@@ -465,7 +409,7 @@ function RealWorldDashboard({
       active = false
       window.clearInterval(timer)
     }
-  }, [adminToken, executionAccess, hasAdminAccess, onError])
+  }, [onError])
 
   const registerNode = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -479,7 +423,7 @@ function RealWorldDashboard({
         exporter_type: exporterType,
         node_exporter_instance: nodeExporterInstance.trim(),
         cadvisor_instance: cadvisorInstance.trim() || null,
-      }, adminToken.trim())
+      })
       onComputeNodesChange([
         ...computeNodes.filter((registered) => registered.node_id !== node.node_id),
         node,
@@ -522,7 +466,7 @@ function RealWorldDashboard({
     setBusy(true)
     onError(null)
     try {
-      const result = await refreshRealNodeMetrics(adminToken.trim())
+      const result = await refreshRealNodeMetrics()
       onComputeNodesChange(result.nodes)
       onStatusChange(await getModeStatus())
       onError(null)
@@ -546,78 +490,12 @@ function RealWorldDashboard({
     }
   }
 
-  const refreshNetworkInterfaces = async () => {
-    setBusy(true)
-    onError(null)
-    try {
-      const result = await refreshRealNetworkInterfaces(adminToken.trim())
-      setNetworkInterfaces(result.interfaces)
-      const links = await getRealNetworkLinks(adminToken.trim())
-      setNetworkLinks(links.links)
-      setProbeSourceNodeId(links.probe_source_node_id)
-      onStatusChange(await getModeStatus())
-    } catch (refreshError) {
-      onError(
-        refreshError instanceof Error
-          ? refreshError.message
-          : 'Could not refresh real network interface traffic.',
-      )
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const runConnectivityProbe = async () => {
-    if (!probeSourceNodeId || !activeDestinationNodeId) return
-    setBusy(true)
-    onError(null)
-    try {
-      await testRealNetworkLink({
-        source_node_id: probeSourceNodeId,
-        destination_node_id: activeDestinationNodeId,
-      }, adminToken.trim())
-      const result = await getRealNetworkLinks(adminToken.trim())
-      setNetworkLinks(result.links)
-    } catch (probeError) {
-      onError(
-        probeError instanceof Error
-          ? probeError.message
-          : 'Network connectivity probe failed.',
-      )
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const runBandwidthProbe = async () => {
-    if (!probeSourceNodeId || !activeDestinationNodeId) return
-    setBusy(true)
-    onError(null)
-    try {
-      await runRealBandwidthTest({
-        source_node_id: probeSourceNodeId,
-        destination_node_id: activeDestinationNodeId,
-        duration_seconds: 5,
-      }, adminToken.trim())
-      const result = await getRealNetworkLinks(adminToken.trim())
-      setNetworkLinks(result.links)
-    } catch (probeError) {
-      onError(
-        probeError instanceof Error
-          ? probeError.message
-          : 'iperf3 bandwidth test failed.',
-      )
-    } finally {
-      setBusy(false)
-    }
-  }
-
   const unregisterNode = async (node: RealComputeNode) => {
     if (!window.confirm(`Remove ${node.name} from the Real-World registry?`)) return
     setBusy(true)
     onError(null)
     try {
-      await removeRealNode(node.node_id, adminToken.trim())
+      await removeRealNode(node.node_id)
       onComputeNodesChange(
         computeNodes.filter((registered) => registered.node_id !== node.node_id),
       )
@@ -637,11 +515,32 @@ function RealWorldDashboard({
     setBusy(true)
     onError(null)
     try {
-      const result = await refreshRealMeasurements(adminToken.trim())
-      onMeasurementsChange(result.measurements)
+      const result = await refreshRealMeasurements()
+      onMeasurementsChange([
+        ...result.measurements,
+        ...measurements.filter((measurement) => measurement.source === 'mqtt'),
+      ])
+      setRefreshedStations(result.stations)
       setSelectedStationId(null)
       onStatusChange(await getModeStatus())
-      onError(null)
+      if (result.refresh.status === 'partial') {
+        const failures = result.refresh.failed_station_requests
+        const failureDetails = failures
+          .slice(0, 5)
+          .map(
+            (failure) =>
+              `${failure.station_name} (${failure.station_id}) ${failure.endpoint}: HTTP ${failure.status_code}`,
+          )
+        const extraFailures =
+          failures.length > failureDetails.length
+            ? `; and ${failures.length - failureDetails.length} more failed requests`
+            : ''
+        onError(
+          `OpenAQ refresh was partial: ${failures.length} station requests failed${failureDetails.length ? ` (${failureDetails.join('; ')}${extraFailures})` : ''}; ${result.refresh.unprocessed_station_ids.length} stations were not processed.`,
+        )
+      } else {
+        onError(null)
+      }
     } catch (refreshError) {
       let message =
         refreshError instanceof Error
@@ -669,13 +568,8 @@ function RealWorldDashboard({
       const result = await generateRealTask(
         measurement.measurement_id,
         operation,
-        adminToken.trim(),
       )
       setCreatedTask(result.task)
-      setSubmittedTasks((current) => [
-        result.task,
-        ...current.filter((task) => task.task_id !== result.task.task_id),
-      ])
       setSchedulingDecision(null)
     } catch (taskError) {
       onError(
@@ -697,7 +591,7 @@ function RealWorldDashboard({
         algorithm: schedulingAlgorithm,
         required_disk_mb: Number(requiredDiskMb),
         data_size_mb: Number(networkPayloadMb),
-      }, adminToken.trim())
+      })
       setSchedulingDecision(result.decision)
       setSchedulingDecisions((current) => [
         result.decision,
@@ -705,7 +599,6 @@ function RealWorldDashboard({
           (decision) => decision.decision_id !== result.decision.decision_id,
         ),
       ])
-      setExecutionAccess(true)
       if (result.execution) {
         setExecutions((current) => [
           ...mergeRecent(
@@ -728,21 +621,16 @@ function RealWorldDashboard({
   }
 
   const loadWorkerDashboard = async () => {
-    if (!hasAdminAccess) return
     setBusy(true)
     onError(null)
     try {
-      const [result, taskResult, decisionResult] = await Promise.all([
-        getRealExecutions(adminToken.trim()),
-        getRealTasks(adminToken.trim()),
-        getRealSchedulingDecisions(adminToken.trim()),
+      const [result, decisionResult] = await Promise.all([
+        getRealExecutions(),
+        getRealSchedulingDecisions(),
       ])
       setWorkers(result.workers)
       setExecutions((current) =>
         mergeRecent(result.executions, current, (item) => item.task_id),
-      )
-      setSubmittedTasks((current) =>
-        mergeRecent(taskResult.tasks, current, (item) => item.task_id),
       )
       setSchedulingDecisions((current) =>
         mergeRecent(
@@ -751,19 +639,14 @@ function RealWorldDashboard({
           (item) => item.decision_id,
         ),
       )
-      setHasMoreTasks(taskResult.tasks.length === 100)
       setHasMoreExecutions(result.executions.length === 100)
       setHasMoreDecisions(decisionResult.decisions.length === 100)
       setSchedulingDecision(decisionResult.decisions[0] ?? null)
-      setExecutionAccess(true)
     } catch (executionError) {
-      setExecutionAccess(false)
       setWorkers([])
       setExecutions([])
-      setSubmittedTasks([])
       setSchedulingDecisions([])
       setSchedulingDecision(null)
-      setHasMoreTasks(false)
       setHasMoreExecutions(false)
       setHasMoreDecisions(false)
       onError(
@@ -777,28 +660,13 @@ function RealWorldDashboard({
   }
 
   const loadOlderHistory = async (
-    history: 'tasks' | 'executions' | 'decisions',
+    history: 'executions' | 'decisions',
   ) => {
-    if (!hasAdminAccess) return
     setBusy(true)
     onError(null)
     try {
-      if (history === 'tasks') {
-        const result = await getRealTasks(
-          adminToken.trim(),
-          100,
-          submittedTasks.length,
-        )
-        setSubmittedTasks((current) => [
-          ...current,
-          ...result.tasks.filter(
-            (task) => !current.some((item) => item.task_id === task.task_id),
-          ),
-        ])
-        setHasMoreTasks(result.tasks.length === 100)
-      } else if (history === 'executions') {
+      if (history === 'executions') {
         const result = await getRealExecutions(
-          adminToken.trim(),
           100,
           executions.length,
         )
@@ -812,7 +680,6 @@ function RealWorldDashboard({
         setHasMoreExecutions(result.executions.length === 100)
       } else {
         const result = await getRealSchedulingDecisions(
-          adminToken.trim(),
           100,
           schedulingDecisions.length,
         )
@@ -846,26 +713,24 @@ function RealWorldDashboard({
           <h1>Environmental monitoring</h1>
           <p>
             Monitoring stations and values shown here are returned by external
-            data sources. Demo sensors are not included.
+            data sources. Demo sensors are not included. Infrastructure,
+            scheduling, and worker execution below apply to real physical
+            nodes and authenticated workers; Virtual Fog Lab runs separately
+            against simulated infrastructure.
           </p>
         </div>
         <button
           className="control-button control-button--primary"
           type="button"
           onClick={() => void refresh()}
-          disabled={busy || !hasAdminAccess || status?.integrations.openaq === 'not_configured'}
+          disabled={
+            busy ||
+            status?.integrations.openaq === 'not_configured'
+          }
         >
           {busy ? 'Working…' : 'Refresh OpenAQ'}
         </button>
       </section>
-
-      {!hasAdminAccess && (
-        <p className="real-admin-token-notice" role="status">
-          Local Windows psutil monitoring connects automatically on this
-          computer. The operator token is still required for mode changes,
-          remote-node management, scheduling, and other protected actions.
-        </p>
-      )}
 
       <section className="real-status-grid" aria-label="Real data source status">
         <article className="panel real-status-card">
@@ -875,10 +740,25 @@ function RealWorldDashboard({
           </strong>
           <small>
             {status?.integrations.openaq === 'connected'
-              ? 'Most recent provider refresh succeeded.'
+              ? `Provider refresh succeeded${status.openaq_last_successful_refresh_at ? ` at ${formatTimestamp(status.openaq_last_successful_refresh_at)}` : ''}.`
+              : status?.integrations.openaq === 'partial'
+                ? 'The last OpenAQ refresh was partial. Some stations could not be refreshed; see the provider error details below.'
+                : status?.integrations.openaq === 'error'
+                  ? 'The latest OpenAQ refresh failed. See the provider error details below.'
               : status?.integrations.openaq === 'configured'
                 ? 'Credentials and geographic search are configured; refresh to fetch current data.'
                 : 'Set an API key and a search center to enable OpenAQ.'}
+            {status?.openaq_search_center && (
+              <>
+                <br />
+                Search centre: {status.openaq_search_center.latitude.toFixed(4)},{' '}
+                {status.openaq_search_center.longitude.toFixed(4)} · radius{' '}
+                {formatNumber(status.openaq_search_center.radius_meters, 0)} m
+                <br />
+                Stations found: {status.openaq_last_station_count ?? stations.length}
+                {' · '}Latest readings: {status.openaq_last_measurement_count ?? 0}
+              </>
+            )}
           </small>
         </article>
         <article className="panel real-status-card real-local-status-card">
@@ -926,17 +806,6 @@ function RealWorldDashboard({
               : 'No real measurements stored.'}
           </small>
         </article>
-        <article className="panel real-status-card">
-          <span className="section-label">Network probes</span>
-          <strong className={`real-state real-state--${integrationStatus('network_monitor', Boolean(probeSourceNodeId))}`}>
-            {integrationStatus('network_monitor', Boolean(probeSourceNodeId)).replaceAll('_', ' ')}
-          </strong>
-          <small>
-            {probeSourceNodeId
-              ? `Probes originate from registered node ${probeSourceNodeId}.`
-              : 'Set NETWORK_PROBE_SOURCE_NODE_ID to enable explicit probes.'}
-          </small>
-        </article>
       </section>
 
       <section className="panel real-infrastructure-panel" id="real-infrastructure">
@@ -949,8 +818,7 @@ function RealWorldDashboard({
             </p>
           </div>
           <div className="real-infrastructure-actions">
-            {isLocalBrowserHost() &&
-              status?.integrations.windows_psutil !== 'not_supported' && (
+            {status?.integrations.windows_psutil !== 'not_supported' && (
               <button
                 className="control-button control-button--secondary"
                 type="button"
@@ -966,7 +834,6 @@ function RealWorldDashboard({
               onClick={() => void refreshNodeMetrics()}
               disabled={
                 busy ||
-                !hasAdminAccess ||
                 computeNodes.length === 0 ||
                 (status?.integrations.prometheus === 'not_configured' &&
                   !computeNodes.some(
@@ -1092,7 +959,7 @@ function RealWorldDashboard({
                   placeholder="10.0.0.8:8080"
                 />
               </label>
-              <button className="control-button control-button--secondary" type="submit" disabled={busy || !hasAdminAccess}>
+              <button className="control-button control-button--secondary" type="submit" disabled={busy}>
                 Register remote node
               </button>
             </form>
@@ -1138,7 +1005,7 @@ function RealWorldDashboard({
                           : `Prometheus · ${node.node_exporter_instance}`}
                       </small>
                     </td>
-                    <td>{workerByNode.get(node.node_id)?.operating_system ?? 'Unknown until worker status is authorized'}</td>
+                    <td>{workerByNode.get(node.node_id)?.operating_system ?? 'Unknown until a worker reports status'}</td>
                     <td>
                       {workerByNode.has(node.node_id) ? (
                         <>
@@ -1154,7 +1021,7 @@ function RealWorldDashboard({
                         </>
                       ) : (
                         <span className="real-muted">
-                          {executionAccess ? 'No worker registered' : 'Requires operator authorization'}
+                          No worker registered
                         </span>
                       )}
                     </td>
@@ -1222,7 +1089,7 @@ function RealWorldDashboard({
                         type="button"
                         className="real-task-button"
                         onClick={() => void unregisterNode(node)}
-                        disabled={busy || !hasAdminAccess}
+                        disabled={busy}
                       >
                         Remove
                       </button>
@@ -1244,155 +1111,6 @@ function RealWorldDashboard({
         </p>
       </section>
 
-      <section className="panel real-network-panel" id="real-network">
-        <div className="panel-heading">
-          <div>
-            <h2>Real network links</h2>
-            <p>
-              Probes run only when triggered. Connectivity uses the FogFlow host
-              as the configured source; bandwidth testing requires an iperf3
-              server on the destination node.
-            </p>
-          </div>
-          <button
-            className="control-button control-button--secondary"
-            type="button"
-            onClick={() => void refreshNetworkInterfaces()}
-            disabled={busy || !hasAdminAccess || computeNodes.length === 0}
-          >
-            Refresh interface traffic
-          </button>
-        </div>
-        <div className="real-network-controls">
-          <label>
-            <span>Probe source</span>
-            <input
-              readOnly
-              value={
-                probeSourceNodeId
-                  ? computeNodes.find((node) => node.node_id === probeSourceNodeId)?.name
-                    ?? probeSourceNodeId
-                  : 'Not configured'
-              }
-            />
-          </label>
-          <label>
-            <span>Destination</span>
-            <select
-              value={activeDestinationNodeId}
-              onChange={(event) => setDestinationNodeId(event.target.value)}
-              disabled={!probeSourceNodeId || computeNodes.length < 2}
-            >
-              {probeDestinations.map((node) => (
-                  <option key={node.node_id} value={node.node_id}>
-                    {node.name} · {node.node_id}
-                  </option>
-                ))}
-            </select>
-          </label>
-          <button
-            className="control-button control-button--secondary"
-            type="button"
-            onClick={() => void runConnectivityProbe()}
-            disabled={busy || !hasAdminAccess || !probeSourceNodeId || !activeDestinationNodeId}
-          >
-            Test connectivity
-          </button>
-          <button
-            className="control-button control-button--secondary"
-            type="button"
-            onClick={() => void runBandwidthProbe()}
-            disabled={busy || !hasAdminAccess || !probeSourceNodeId || !activeDestinationNodeId}
-          >
-            Run 5s iperf3 test
-          </button>
-        </div>
-        {networkLinks.length === 0 ? (
-          <div className="real-empty-state" role="status">
-            No network link measurements have been collected. Choose a registered
-            destination and explicitly test connectivity; unavailable values are
-            not filled with zero.
-          </div>
-        ) : (
-          <div className="real-table-scroll">
-            <table className="real-readings-table real-network-table">
-              <thead>
-                <tr>
-                  <th>Link</th>
-                  <th>Health</th>
-                  <th>Latency</th>
-                  <th>Packet loss</th>
-                  <th>Bandwidth</th>
-                  <th>Measured at</th>
-                  <th>Provenance</th>
-                </tr>
-              </thead>
-              <tbody>
-                {networkLinks.map((link) => (
-                  <tr key={`${link.source_node_id}:${link.destination_node_id}`}>
-                    <td>
-                      <strong>{link.source_name} → {link.destination_name}</strong>
-                      <small>{link.source_node_id} → {link.destination_node_id}</small>
-                    </td>
-                    <td>
-                      <TelemetryStatusBadge status={link.telemetry_status} />
-                    </td>
-                    <td>{link.latency_ms === null ? 'No sample' : `${formatNumber(link.latency_ms, 2)} ms`}</td>
-                    <td>{link.packet_loss_percent === null ? 'No sample' : `${formatNumber(link.packet_loss_percent, 2)}%`}</td>
-                    <td>{link.bandwidth_mbps === null ? 'No sample' : `${formatNumber(link.bandwidth_mbps, 2)} Mbps`}</td>
-                    <td>{link.timestamp_utc ? formatTimestamp(link.timestamp_utc) : 'No connectivity sample'}</td>
-                    <td>
-                      {link.provenance ?? 'No sample'}
-                      {link.bandwidth_provenance && (
-                        <small>Bandwidth: {link.bandwidth_provenance}</small>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        <h3 className="real-network-subheading">Network interface traffic</h3>
-        {networkInterfaces.length === 0 ? (
-          <div className="real-empty-state" role="status">
-            No interface traffic samples are available. Refresh Prometheus-backed
-            infrastructure metrics, or configure a local Windows probe source
-            to collect psutil counters.
-          </div>
-        ) : (
-          <div className="real-table-scroll">
-            <table className="real-readings-table real-network-table">
-              <thead>
-                <tr>
-                  <th>Node / interface</th>
-                  <th>Status</th>
-                  <th>Received</th>
-                  <th>Sent</th>
-                  <th>Sampled</th>
-                  <th>Provenance</th>
-                </tr>
-              </thead>
-              <tbody>
-                {networkInterfaces.map((entry) => (
-                  <tr key={`${entry.node_id}:${entry.interface}`}>
-                    <td>
-                      <strong>{entry.node_name}</strong>
-                      <small>{entry.interface}</small>
-                    </td>
-                    <td><TelemetryStatusBadge status={entry.telemetry_status} /></td>
-                    <td>{entry.bytes_received_per_second === null ? 'No rate sample' : `${formatBytes(entry.bytes_received_per_second)}/s`}</td>
-                    <td>{entry.bytes_sent_per_second === null ? 'No rate sample' : `${formatBytes(entry.bytes_sent_per_second)}/s`}</td>
-                    <td>{entry.sampled_at ? formatTimestamp(entry.sampled_at) : 'No sample'}</td>
-                    <td>{entry.provenance}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
       {error && (
         <p className="feedback-message feedback-message--error" role="alert">
           {error}
@@ -1408,14 +1126,22 @@ function RealWorldDashboard({
         <div className="panel-heading">
           <div>
             <h2>Real monitoring stations</h2>
-            <p>Markers use coordinates returned by the source provider.</p>
+            <p>
+              {stations.length} station{stations.length === 1 ? '' : 's'} found
+              {status?.openaq_search_center
+                ? ` within ${formatNumber(status.openaq_search_center.radius_meters, 0)} m of ${status.openaq_search_center.latitude.toFixed(4)}, ${status.openaq_search_center.longitude.toFixed(4)}`
+                : '. Markers use coordinates returned by the source provider.'}
+            </p>
           </div>
           <label className="real-parameter-filter">
             <span>Pollutant</span>
             <select
               aria-label="Filter by pollutant"
               value={parameter}
-              onChange={(event) => setParameter(event.target.value)}
+              onChange={(event) => {
+                setParameter(event.target.value)
+                setShowAllMeasurements(false)
+              }}
             >
               <option value="all">All returned parameters</option>
               {parameters.map((entry) => (
@@ -1428,8 +1154,8 @@ function RealWorldDashboard({
           <div className="real-empty-state" role="status">Loading saved real measurements…</div>
         ) : !center ? (
           <div className="real-empty-state" role="status">
-            No real monitoring stations are stored. Configure OpenAQ and refresh,
-            or connect an MQTT source. Nothing is substituted with demo readings.
+            No search centre is configured. Configure OpenAQ coordinates on the
+            backend and refresh. Nothing is substituted with demo readings.
           </div>
         ) : (
           <div className="real-map">
@@ -1467,6 +1193,40 @@ function RealWorldDashboard({
             <div className="real-map-caption">
               REAL SOURCE COORDINATES · {stations.length} STATIONS
             </div>
+          </div>
+        )}
+        {stations.length === 0 && !loading && center && (
+          <div className="real-empty-state" role="status">
+            {status?.openaq_last_successful_refresh_at
+              ? 'No monitoring stations were found in the configured search area.'
+              : 'No station results yet. Refresh OpenAQ to search the configured area.'}
+          </div>
+        )}
+        {stations.length > 0 && (
+          <div className="real-table-scroll">
+            <table className="real-readings-table real-station-table">
+              <thead>
+                <tr>
+                  <th>Station</th>
+                  <th>Station ID</th>
+                  <th>Coordinates</th>
+                  <th>Readings shown</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stations.map((station) => (
+                  <tr key={station.station_id}>
+                    <td>
+                      <strong>{station.station_name}</strong>
+                      {station.region && <small>{station.region}</small>}
+                    </td>
+                    <td>{station.station_id}</td>
+                    <td>{station.latitude}, {station.longitude}</td>
+                    <td>{station.measurement_count}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
         {selectedStation && (
@@ -1508,10 +1268,13 @@ function RealWorldDashboard({
           )}
         </div>
         {filteredMeasurements.length === 0 ? (
-          <div className="real-empty-state">
+          <div className="real-empty-state" role="status">
             {measurements.length
               ? 'No saved readings match this pollutant filter.'
-              : 'No measurements available yet.'}
+              : status?.openaq_last_successful_refresh_at &&
+                  (status.openaq_last_measurement_count ?? 0) === 0
+                ? 'Stations were checked, but OpenAQ returned no recent sensor measurements.'
+                : 'No measurements are available yet. Refresh OpenAQ to check for current readings.'}
           </div>
         ) : (
           <div className="real-table-scroll">
@@ -1528,7 +1291,7 @@ function RealWorldDashboard({
                 </tr>
               </thead>
               <tbody>
-                {filteredMeasurements.map((measurement) => {
+                {visibleMeasurements.map((measurement) => {
                   const freshness = getFreshness(measurement.timestamp_utc)
                   return (
                     <tr key={measurement.measurement_id}>
@@ -1560,7 +1323,7 @@ function RealWorldDashboard({
                           type="button"
                           className="real-task-button"
                           onClick={() => void createTask(measurement)}
-                          disabled={busy || !hasAdminAccess}
+                          disabled={busy}
                         >
                           Create task
                         </button>
@@ -1571,6 +1334,17 @@ function RealWorldDashboard({
               </tbody>
             </table>
           </div>
+        )}
+        {filteredMeasurements.length > 7 && (
+          <button
+            type="button"
+            className="control-button control-button--secondary"
+            onClick={() => setShowAllMeasurements((current) => !current)}
+          >
+            {showAllMeasurements
+              ? 'Show fewer'
+              : `Show rest (${filteredMeasurements.length - 7})`}
+          </button>
         )}
       </section>
 
@@ -1641,7 +1415,7 @@ function RealWorldDashboard({
               type="button"
               className="control-button control-button--secondary"
               onClick={() => void scheduleTask()}
-              disabled={busy || !hasAdminAccess}
+              disabled={busy}
             >
               Schedule using live metrics
             </button>
@@ -1710,94 +1484,8 @@ function RealWorldDashboard({
             )}
           </div>
         )}
-        <h3 className="real-network-subheading">Submitted Real-World tasks</h3>
-        {!executionAccess ? (
-          <p className="real-empty-state">
-            Authenticate to view persisted task submissions.
-          </p>
-        ) : submittedTasks.length === 0 ? (
-          <p className="real-empty-state">No Real-World tasks have been submitted.</p>
-        ) : (
-          <div className="real-table-scroll">
-            <table className="real-readings-table real-submitted-task-table">
-              <thead>
-                <tr>
-                  <th>Task</th>
-                  <th>Status</th>
-                  <th>Operation / node</th>
-                  <th>Estimated requirements</th>
-                  <th>Real input observation</th>
-                </tr>
-              </thead>
-              <tbody>
-                {submittedTasks.map((task) => {
-                  const execution = executions.find(
-                    (item) => item.task_id === task.task_id,
-                  )
-                  return (
-                    <tr key={task.task_id}>
-                      <td>
-                        <strong>{task.task_id}</strong>
-                        <small>{task.source_mode} mode · measurement #{task.input_measurement_id}</small>
-                      </td>
-                      <td>{execution?.status ?? task.status}</td>
-                      <td>
-                        {task.task_type}
-                        {execution && (
-                          <small>
-                            Selected node: {execution.selected_node_name ?? execution.selected_node_id}
-                          </small>
-                        )}
-                      </td>
-                      <td>
-                        {task.resource_estimate.cpu_cores} CPU cores ·{' '}
-                        {task.resource_estimate.memory_mb} MB RAM
-                        <small>
-                          {task.resource_estimate.calibration_status};{' '}
-                          {task.resource_estimate.method}
-                        </small>
-                      </td>
-                      <td>
-                        {task.input_observation ? (
-                          <>
-                            {task.input_observation.parameter}: {task.input_observation.value}{' '}
-                            {task.input_observation.unit}
-                            <small>
-                              {task.input_observation.station_name} ·{' '}
-                              {formatTimestamp(task.input_observation.timestamp_utc)}
-                            </small>
-                            <small>
-                              Source: {task.input_observation.source} · sensor{' '}
-                              {task.input_observation.sensor_id}
-                            </small>
-                          </>
-                        ) : (
-                          <span className="real-muted">Observation unavailable</span>
-                        )}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-        {executionAccess && hasMoreTasks && (
-          <button
-            type="button"
-            className="control-button control-button--secondary"
-            onClick={() => void loadOlderHistory('tasks')}
-            disabled={busy}
-          >
-            Load older tasks
-          </button>
-        )}
         <h3 className="real-network-subheading">Scheduling decision history</h3>
-        {!executionAccess ? (
-          <p className="real-empty-state">
-            Authenticate to view scheduling decisions and their input provenance.
-          </p>
-        ) : schedulingDecisions.length === 0 ? (
+        {schedulingDecisions.length === 0 ? (
           <p className="real-empty-state">No Real-World scheduling decisions yet.</p>
         ) : (
           <div className="real-table-scroll">
@@ -1855,7 +1543,7 @@ function RealWorldDashboard({
             </table>
           </div>
         )}
-        {executionAccess && hasMoreDecisions && (
+        {hasMoreDecisions && (
           <button
             type="button"
             className="control-button control-button--secondary"
@@ -1877,9 +1565,9 @@ function RealWorldDashboard({
             type="button"
             className="control-button control-button--secondary"
             onClick={() => void loadWorkerDashboard()}
-            disabled={busy || !hasAdminAccess}
+            disabled={busy}
           >
-            Load protected worker status
+            Refresh worker status
           </button>
         </div>
         <p className="real-node-caption">
@@ -1887,11 +1575,7 @@ function RealWorldDashboard({
           below are reported by each worker using psutil; estimated task
           requirements remain explicitly uncalibrated.
         </p>
-        {!executionAccess ? (
-          <p className="real-empty-state">
-            Enter the administrator token above and load protected worker status.
-          </p>
-        ) : workers.length === 0 ? (
+        {workers.length === 0 ? (
           <p className="real-empty-state">
             No workers registered. Configure worker authentication and start a
             native worker on an already registered node.
@@ -1916,7 +1600,7 @@ function RealWorldDashboard({
                 {workers.map((worker) => (
                   <tr key={worker.worker_id}>
                     <td><strong>{worker.worker_id}</strong></td>
-                    <td>Registered · token-protected worker API</td>
+                    <td>Registered · worker-authenticated API</td>
                     <td>{worker.node_name ?? worker.node_id}</td>
                     <td>{worker.operating_system}</td>
                     <td>
@@ -2021,7 +1705,7 @@ function RealWorldDashboard({
             </table>
           </div>
         )}
-        {executionAccess && hasMoreExecutions && (
+        {hasMoreExecutions && (
           <button
             type="button"
             className="control-button control-button--secondary"
@@ -2032,12 +1716,6 @@ function RealWorldDashboard({
           </button>
         )}
       </section>
-      <RealBenchmarkPanel
-        adminToken={adminToken}
-        hasAdminAccess={hasAdminAccess}
-        executions={executions}
-        onError={onError}
-      />
     </div>
   )
 }

@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 import urllib.error
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -53,6 +54,7 @@ class OpenAQClientTests(unittest.TestCase):
         return OpenAQClient(
             "test-key",
             base_url="https://openaq.test/v3",
+            retries=0,
             opener=opener,
             sleep=Mock(),
         )
@@ -90,6 +92,183 @@ class OpenAQClientTests(unittest.TestCase):
             all(request.get_header("X-api-key") == "test-key" for request, _ in requests)
         )
         self.assertIn("coordinates=19.0%2C72.8", requests[0][0].full_url)
+
+    def test_fetch_returns_stations_even_when_no_recent_readings_exist(self):
+        responses = [
+            FakeResponse({"results": [self.location]}),
+            FakeResponse({"results": [self.sensor]}),
+            FakeResponse({"results": []}),
+        ]
+
+        def opener(_request, timeout):
+            self.assertEqual(timeout, 10.0)
+            return responses.pop(0)
+
+        stations, measurements = self._client(
+            opener
+        ).fetch_locations_and_measurements(latitude=19.0, longitude=72.8)
+
+        self.assertEqual(stations, [{
+            "station_id": "123",
+            "station_name": "Returned station",
+            "region": "Returned locality",
+            "latitude": 19.1,
+            "longitude": 72.9,
+        }])
+        self.assertEqual(measurements, [])
+
+    def test_locations_without_sensors_skip_latest_request(self):
+        responses = [
+            FakeResponse({"meta": {"found": 1}, "results": [self.location]}),
+            FakeResponse({"meta": {"found": 0}, "results": []}),
+        ]
+        requests = []
+
+        def opener(request, timeout):
+            requests.append(request.full_url)
+            return responses.pop(0)
+
+        stations, measurements, failures, unprocessed = (
+            self._client(opener).fetch_locations_and_measurements_detailed(
+                latitude=19.0, longitude=72.8
+            )
+        )
+
+        self.assertEqual(len(stations), 1)
+        self.assertEqual(measurements, [])
+        self.assertEqual(failures, [])
+        self.assertEqual(unprocessed, [])
+        self.assertTrue(requests[0].startswith("https://openaq.test/v3/locations?"))
+        self.assertEqual(
+            requests[1],
+            "https://openaq.test/v3/locations/123/sensors?limit=1000&page=1",
+        )
+        self.assertEqual(len(requests), 2)
+
+    def test_station_failure_preserves_other_locations_measurements(self):
+        third_location = {
+            **self.location,
+            "id": 789,
+            "name": "Station without sensors",
+        }
+        responses = [
+            FakeResponse(
+                {"meta": {"found": 3}, "results": [self.location, {
+                    **self.location,
+                    "id": 124,
+                    "name": "Unavailable station",
+                }, third_location]}
+            ),
+            FakeResponse({"results": [self.sensor]}),
+            FakeResponse({"results": [self.latest]}),
+            urllib.error.HTTPError(
+                "https://openaq.test/v3/locations/124/sensors",
+                503,
+                "upstream unavailable",
+                {"Content-Type": "application/json"},
+                BytesIO(b'{"detail":"station sensors unavailable"}'),
+            ),
+            FakeResponse({"results": []}),
+        ]
+        requests = []
+
+        def opener(request, timeout):
+            requests.append(request.full_url)
+            response = responses.pop(0)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        stations, measurements, failures, unprocessed = (
+            self._client(opener).fetch_locations_and_measurements_detailed(
+                latitude=19.0, longitude=72.8
+            )
+        )
+
+        self.assertEqual(len(stations), 3)
+        self.assertEqual(len(measurements), 1)
+        self.assertEqual(failures, [{
+            "station_id": "124",
+            "station_name": "Unavailable station",
+            "endpoint": "sensors",
+            "status_code": 503,
+            "message": "OpenAQ returned HTTP 503: {\"detail\":\"station sensors unavailable\"}",
+        }])
+        self.assertEqual(unprocessed, [])
+        self.assertFalse(any("/locations/789/latest" in url for url in requests))
+
+    def test_latest_failure_preserves_station_and_other_measurements(self):
+        second_location = {
+            **self.location,
+            "id": 124,
+            "name": "Station with unavailable latest",
+        }
+        third_location = {
+            **self.location,
+            "id": 789,
+            "name": "Station deferred after rate limit",
+        }
+        responses = [
+            FakeResponse({"results": [self.location, second_location, third_location]}),
+            FakeResponse({"results": [self.sensor]}),
+            FakeResponse({"results": [self.latest]}),
+            FakeResponse({"results": [self.sensor]}),
+            urllib.error.HTTPError(
+                "https://openaq.test/v3/locations/124/latest",
+                429,
+                "rate limited",
+                {"Retry-After": "0"},
+                BytesIO(b'{"detail":"Too many requests"}'),
+            ),
+        ]
+        requests = []
+
+        def opener(request, timeout):
+            requests.append(request.full_url)
+            response = responses.pop(0)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        stations, measurements, failures, unprocessed = (
+            self._client(opener).fetch_locations_and_measurements_detailed(
+                latitude=19.0, longitude=72.8
+            )
+        )
+
+        self.assertEqual(len(stations), 3)
+        self.assertEqual(len(measurements), 1)
+        self.assertEqual(failures[0]["station_id"], "124")
+        self.assertEqual(failures[0]["endpoint"], "latest")
+        self.assertEqual(failures[0]["status_code"], 429)
+        self.assertIn("Too many requests", failures[0]["message"])
+        self.assertEqual(unprocessed, ["789"])
+        self.assertTrue(any("/locations/124/latest" in url for url in requests))
+        self.assertFalse(any("/locations/789/sensors" in url for url in requests))
+
+    def test_returned_pollutants_keep_sensor_values_and_units(self):
+        parameters = ("pm25", "pm10", "no2", "so2", "co", "o3")
+        for parameter_name in parameters:
+            with self.subTest(parameter=parameter_name):
+                sensor = {
+                    **self.sensor,
+                    "parameter": {
+                        "name": parameter_name,
+                        "units": "µg/m³",
+                    },
+                }
+                normalized = OpenAQClient._normalize_observation(
+                    self.location,
+                    sensor,
+                    self.latest,
+                    19.1,
+                    72.9,
+                )
+                self.assertIsNotNone(normalized)
+                self.assertEqual(normalized["parameter"], parameter_name)
+                self.assertEqual(normalized["value"], self.latest["value"])
+                self.assertEqual(normalized["unit"], "µg/m³")
+                self.assertEqual(normalized["source_sensor_id"], "456")
 
     def test_provider_measurement_without_valid_fields_is_not_normalized(self):
         response = {
@@ -144,11 +323,89 @@ class OpenAQClientTests(unittest.TestCase):
 
         def unauthorized(request, timeout):
             raise urllib.error.HTTPError(
-                request.full_url, 401, "unauthorized", {}, None
+                request.full_url,
+                401,
+                "unauthorized",
+                {},
+                BytesIO(b'{"detail":"invalid key"}'),
             )
 
-        with self.assertRaisesRegex(ProviderError, "authentication failed"):
-            OpenAQClient("bad-key", opener=unauthorized)._get("/locations")
+        for status in (401, 403):
+            def auth_error(request, timeout, status=status):
+                raise urllib.error.HTTPError(
+                    request.full_url,
+                    status,
+                    "unauthorized",
+                    {},
+                    BytesIO(b'{"detail":"access denied"}'),
+                )
+
+            with self.subTest(status=status):
+                with self.assertRaisesRegex(
+                    ProviderError, f"HTTP {status}"
+                ) as caught:
+                    OpenAQClient("bad-key", opener=auth_error, retries=0)._get(
+                        "/locations"
+                    )
+                self.assertEqual(caught.exception.status_code, status)
+                self.assertIn("access denied", str(caught.exception))
+                self.assertNotIn("bad-key", str(caught.exception))
+
+        def rate_limited(request, timeout):
+            raise urllib.error.HTTPError(
+                request.full_url, 429, "rate limited", {"Retry-After": "0"}, None
+            )
+
+        with self.assertRaisesRegex(ProviderError, "rate limit exceeded") as caught:
+            OpenAQClient("key", opener=rate_limited, sleep=Mock(), retries=0)._get(
+                "/locations"
+            )
+        self.assertEqual(caught.exception.status_code, 429)
+
+    def test_rate_limit_reset_header_delays_before_retry(self):
+        response = urllib.error.HTTPError(
+            "https://openaq.test/v3/locations",
+            429,
+            "rate limited",
+            {"X-RateLimit-Reset": "17"},
+            BytesIO(b'{"detail":"Too many requests"}'),
+        )
+        sleep = Mock()
+
+        def rate_limited_once(request, timeout):
+            nonlocal response
+            if response is not None:
+                error = response
+                response = None
+                raise error
+            return FakeResponse({"results": []})
+
+        client = OpenAQClient(
+            "key",
+            opener=rate_limited_once,
+            sleep=sleep,
+            retries=1,
+        )
+
+        self.assertEqual(client._get("/locations"), {"results": []})
+        sleep.assert_called_once_with(17.0)
+
+    def test_success_response_waits_when_rate_limit_is_exhausted(self):
+        sleep = Mock()
+        client = OpenAQClient(
+            "key",
+            opener=lambda _request, **_kwargs: FakeResponse(
+                {"results": []},
+                headers={
+                    "X-RateLimit-Remaining": "0",
+                    "X-RateLimit-Reset": "23",
+                },
+            ),
+            sleep=sleep,
+        )
+
+        self.assertEqual(client._get("/locations"), {"results": []})
+        sleep.assert_called_once_with(23.0)
 
     def test_timeout_retries_then_returns_provider_error(self):
         opener = Mock(side_effect=TimeoutError("timeout"))
@@ -268,13 +525,9 @@ class RealWorldApiTests(unittest.TestCase):
                 "OPENAQ_LATITUDE": None,
                 "OPENAQ_LONGITUDE": None,
                 "MQTT_HOST": None,
-                "FOGFLOW_WORKER_ADMIN_TOKEN": "test-admin-token-0123456789abcdef",
             }
         )
         self.client = self.app.test_client()
-        self.client.environ_base["HTTP_AUTHORIZATION"] = (
-            "Bearer test-admin-token-0123456789abcdef"
-        )
 
     def tearDown(self):
         self.temp_dir.cleanup()
@@ -315,6 +568,54 @@ class RealWorldApiTests(unittest.TestCase):
         self.assertEqual(stored.status_code, 200)
         self.assertEqual(stored.get_json()["measurements"], [])
 
+    def test_configured_openaq_refresh_and_reads_need_no_operator_auth(self):
+        self._real_mode()
+        self._save_measurement()
+        provider = self.app.extensions["fogflow_mode_manager"].providers[
+            OperatingMode.REAL
+        ]
+        provider.openaq_client.api_key = "test-key"
+        provider.latitude = 19.0
+        provider.longitude = 72.8
+        provider.openaq_client.fetch_locations_and_measurements_detailed = Mock(
+            return_value=([], [], [], [])
+        )
+        local_headers = {
+            "Origin": "http://127.0.0.1:5173",
+        }
+
+        response = self.client.post(
+            "/api/real/sensors/refresh",
+            headers=local_headers,
+            environ_overrides={"HTTP_HOST": "127.0.0.1"},
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["refresh"]["status"], "complete")
+        self.assertEqual(payload["total"], 1)
+        self.assertEqual(payload["measurements"][0]["value"], 11.5)
+
+        remote = self.client.post(
+            "/api/real/sensors/refresh",
+            headers=local_headers,
+            environ_overrides={
+                "HTTP_HOST": "127.0.0.1",
+                "REMOTE_ADDR": "192.0.2.10",
+            },
+        )
+        self.assertEqual(remote.status_code, 200)
+
+        unprotected_read = self.client.get(
+            "/api/real/sensors/measurements",
+            environ_overrides={"HTTP_HOST": "127.0.0.1"},
+        )
+        self.assertEqual(unprotected_read.status_code, 200)
+        self.assertEqual(unprotected_read.get_json()["total"], 1)
+        self.assertEqual(
+            unprotected_read.get_json()["measurements"][0]["station_name"],
+            "Provider station",
+        )
+
     def test_open_aq_refresh_persists_provider_results(self):
         self._real_mode()
         provider = self.app.extensions["fogflow_mode_manager"].providers[
@@ -323,8 +624,16 @@ class RealWorldApiTests(unittest.TestCase):
         provider.openaq_client.api_key = "test-key"
         provider.latitude = 19.0
         provider.longitude = 72.8
-        provider.openaq_client.fetch_measurements = Mock(
-            return_value=[
+        provider.openaq_client.fetch_locations_and_measurements_detailed = Mock(
+            return_value=(
+                [{
+                    "station_id": "station-2",
+                    "station_name": "OpenAQ returned station",
+                    "region": "OpenAQ returned city",
+                    "latitude": 19.3,
+                    "longitude": 72.7,
+                }],
+                [
                 {
                     "sensor_id": "openaq:station-2:sensor-2",
                     "source": "openaq",
@@ -343,7 +652,10 @@ class RealWorldApiTests(unittest.TestCase):
                     "source_mode": "real",
                     "ingested_at": "2026-12-07T10:01:00+00:00",
                 }
-            ]
+                ],
+                [],
+                [],
+            )
         )
 
         response = self.client.post("/api/real/sensors/refresh")
@@ -352,11 +664,185 @@ class RealWorldApiTests(unittest.TestCase):
         payload = response.get_json()
         self.assertEqual(payload["refresh"]["fetched"], 1)
         self.assertEqual(payload["refresh"]["inserted"], 1)
+        self.assertEqual(payload["refresh"]["status"], "complete")
+        self.assertTrue(payload["refresh"]["refreshed_at"])
+        self.assertEqual(payload["station_count"], 1)
+        self.assertEqual(payload["stations"][0]["station_id"], "station-2")
         self.assertEqual(
             payload["measurements"][0]["station_name"],
             "OpenAQ returned station",
         )
         self.assertEqual(payload["measurements"][0]["value"], 8.6)
+
+    def test_open_aq_refresh_reports_stations_with_no_recent_readings(self):
+        self._real_mode()
+        provider = self.app.extensions["fogflow_mode_manager"].providers[
+            OperatingMode.REAL
+        ]
+        provider.openaq_client.api_key = "test-key"
+        provider.latitude = 19.0
+        provider.longitude = 72.8
+        provider.openaq_client.fetch_locations_and_measurements_detailed = Mock(
+            return_value=(
+                [{
+                    "station_id": "station-no-latest",
+                    "station_name": "Station without recent data",
+                    "region": "Mumbai",
+                    "latitude": 19.1,
+                    "longitude": 72.9,
+                }],
+                [],
+                [],
+                [],
+            )
+        )
+
+        response = self.client.post("/api/real/sensors/refresh")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["station_count"], 1)
+        self.assertEqual(payload["stations"][0]["station_id"], "station-no-latest")
+        self.assertEqual(payload["refresh"]["fetched"], 0)
+        self.assertEqual(payload["measurements"], [])
+        status = self.client.get("/api/mode/status").get_json()
+        self.assertTrue(status["openaq_last_successful_refresh_at"])
+        self.assertEqual(status["openaq_last_station_count"], 1)
+        self.assertEqual(status["openaq_last_measurement_count"], 0)
+
+        restarted_app = create_app(
+            {
+                "TESTING": True,
+                "DATABASE": self.database_path,
+                "BACKGROUND_SIMULATION": False,
+                "OPENAQ_API_KEY": "test-key",
+                "OPENAQ_LATITUDE": 19.0,
+                "OPENAQ_LONGITUDE": 72.8,
+                "MQTT_HOST": None,
+            }
+        )
+        restarted_status = restarted_app.test_client().get(
+            "/api/mode/status"
+        ).get_json()
+        self.assertEqual(
+            restarted_status["openaq_last_successful_refresh_at"],
+            status["openaq_last_successful_refresh_at"],
+        )
+        self.assertEqual(restarted_status["openaq_last_station_count"], 1)
+        self.assertEqual(restarted_status["openaq_last_measurement_count"], 0)
+
+    def test_open_aq_empty_location_search_is_successful_and_updates_status(self):
+        self._real_mode()
+        provider = self.app.extensions["fogflow_mode_manager"].providers[
+            OperatingMode.REAL
+        ]
+        provider.openaq_client.api_key = "test-key"
+        provider.latitude = 19.0
+        provider.longitude = 72.8
+        provider.openaq_client.fetch_locations_and_measurements_detailed = Mock(
+            return_value=([], [], [], [])
+        )
+
+        response = self.client.post("/api/real/sensors/refresh")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["refresh"]["status"], "complete")
+        self.assertEqual(payload["station_count"], 0)
+        self.assertEqual(payload["measurements"], [])
+        status = self.client.get("/api/mode/status").get_json()
+        self.assertTrue(status["openaq_last_successful_refresh_at"])
+        self.assertEqual(status["openaq_last_station_count"], 0)
+
+    def test_open_aq_partial_refresh_persists_results_without_advancing_success(self):
+        self._real_mode()
+        provider = self.app.extensions["fogflow_mode_manager"].providers[
+            OperatingMode.REAL
+        ]
+        provider.openaq_client.api_key = "test-key"
+        provider.latitude = 19.0
+        provider.longitude = 72.8
+        provider.last_successful_openaq_refresh_at = "2026-12-06T10:00:00+00:00"
+        provider.last_openaq_station_count = 3
+        provider.openaq_client.fetch_locations_and_measurements_detailed = Mock(
+            return_value=(
+                [{
+                    "station_id": "station-2",
+                    "station_name": "Available station",
+                    "region": "Mumbai",
+                    "latitude": 19.3,
+                    "longitude": 72.7,
+                }],
+                [{
+                    "sensor_id": "openaq:station-2:sensor-2",
+                    "source": "openaq",
+                    "source_sensor_id": "sensor-2",
+                    "station_id": "station-2",
+                    "station_name": "Available station",
+                    "region": "Mumbai",
+                    "latitude": 19.3,
+                    "longitude": 72.7,
+                    "parameter": "NO2",
+                    "value": 8.6,
+                    "unit": "µg/m³",
+                    "timestamp_utc": "2026-12-07T10:00:00+00:00",
+                    "source_timestamp": "2026-12-07T10:00:00Z",
+                    "source_measurement_id": "openaq-partial-refresh-test",
+                    "source_mode": "real",
+                    "ingested_at": "2026-12-07T10:01:00+00:00",
+                }],
+                [{
+                    "station_id": "station-3",
+                    "station_name": "Unavailable station",
+                    "endpoint": "latest",
+                    "status_code": 503,
+                    "message": "OpenAQ returned HTTP 503: upstream error",
+                }],
+                [],
+            )
+        )
+
+        response = self.client.post("/api/real/sensors/refresh")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["refresh"]["status"], "partial")
+        self.assertIsNone(payload["refresh"]["refreshed_at"])
+        self.assertEqual(payload["refresh"]["failed_station_requests"][0]["status_code"], 503)
+        self.assertEqual(payload["measurements"][0]["station_id"], "station-2")
+        status = self.client.get("/api/mode/status").get_json()
+        self.assertEqual(status["integrations"]["openaq"], "partial")
+        self.assertEqual(
+            status["openaq_last_successful_refresh_at"],
+            "2026-12-06T10:00:00+00:00",
+        )
+        self.assertEqual(status["openaq_last_station_count"], 3)
+        self.assertIn("partial", status["errors"]["openaq"])
+
+    def test_open_aq_authentication_error_preserves_upstream_status_and_message(self):
+        self._real_mode()
+        provider = self.app.extensions["fogflow_mode_manager"].providers[
+            OperatingMode.REAL
+        ]
+        provider.openaq_client.api_key = "test-key"
+        provider.latitude = 19.0
+        provider.longitude = 72.8
+        provider.openaq_client.fetch_locations_and_measurements_detailed = Mock(
+            side_effect=ProviderError(
+                "openaq",
+                "OpenAQ authentication/authorization failed (HTTP 403): account restricted",
+                403,
+            )
+        )
+
+        response = self.client.post("/api/real/sensors/refresh")
+
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("account restricted", response.get_json()["error"]["message"])
+        status = self.client.get("/api/mode/status").get_json()
+        self.assertEqual(status["integrations"]["openaq"], "error")
+        self.assertIsNone(status["openaq_last_successful_refresh_at"])
+        self.assertIsNone(status["openaq_last_station_count"])
 
     def test_measurement_storage_deduplicates_and_preserves_provider_fields(self):
         self.assertEqual(self._save_measurement(), 1)
@@ -408,11 +894,10 @@ class RealWorldApiTests(unittest.TestCase):
         )
         provider.create_task(2, "air_quality_classification")
 
-        unauthorized = self.client.get(
+        unauthenticated = self.client.get(
             "/api/real/tasks",
-            headers={"Authorization": ""},
         )
-        self.assertEqual(unauthorized.status_code, 401)
+        self.assertEqual(unauthenticated.status_code, 200)
 
         response = self.client.get("/api/real/tasks")
         all_tasks = response.get_json()["tasks"]
@@ -445,12 +930,10 @@ class RealWorldApiTests(unittest.TestCase):
 
         created = self.client.post(
             "/api/real/tasks/generate",
-            headers={"Authorization": "Bearer test-admin-token-0123456789abcdef"},
             json={"measurement_id": 1, "operation": "anomaly_analysis"},
         )
         repeated = self.client.post(
             "/api/real/tasks/generate",
-            headers={"Authorization": "Bearer test-admin-token-0123456789abcdef"},
             json={"measurement_id": 1, "operation": "anomaly_analysis"},
         )
 

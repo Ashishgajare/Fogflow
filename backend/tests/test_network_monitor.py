@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from app import create_app
+from infrastructure import WindowsPsutilMetricsProvider
 from mode_manager import OperatingMode
 
 
@@ -24,13 +25,9 @@ class RealNetworkMonitorTests(unittest.TestCase):
                 "MQTT_HOST": None,
                 "PROMETHEUS_URL": "http://prometheus.test",
                 "NETWORK_PROBE_SOURCE_NODE_ID": "source",
-                "FOGFLOW_WORKER_ADMIN_TOKEN": "test-admin-token-0123456789abcdef",
             }
         )
         self.client = self.app.test_client()
-        self.client.environ_base["HTTP_AUTHORIZATION"] = (
-            "Bearer test-admin-token-0123456789abcdef"
-        )
         self.database = self.app.extensions["fogflow_database"]
         self.monitor = self.app.extensions["fogflow_network_monitor"]
         self._register_node(
@@ -219,6 +216,9 @@ class RealNetworkMonitorTests(unittest.TestCase):
 
     def test_windows_interface_counters_use_psutil_and_real_provenance(self):
         self.monitor.platform_name = "win32"
+        self.app.extensions[
+            "fogflow_infrastructure"
+        ].local_psutil_provider = None
         old_sample_time = (
             datetime.now(timezone.utc) - timedelta(seconds=10)
         ).isoformat()
@@ -229,6 +229,8 @@ class RealNetworkMonitorTests(unittest.TestCase):
                     "interface": "Ethernet",
                     "bytes_received": 1000,
                     "bytes_sent": 2000,
+                    "packets_received": 10,
+                    "packets_sent": 20,
                     "bytes_received_per_second": None,
                     "bytes_sent_per_second": None,
                     "sampled_at": old_sample_time,
@@ -238,7 +240,12 @@ class RealNetworkMonitorTests(unittest.TestCase):
             ]
         )
         counters = {
-            "Ethernet": SimpleNamespace(bytes_recv=6000, bytes_sent=7000)
+            "Ethernet": SimpleNamespace(
+                bytes_recv=6000,
+                bytes_sent=7000,
+                packets_recv=60,
+                packets_sent=70,
+            )
         }
         with patch("network_monitor.psutil.net_io_counters", return_value=counters):
             result = self.monitor.refresh_interface_traffic()
@@ -247,8 +254,128 @@ class RealNetworkMonitorTests(unittest.TestCase):
         self.assertEqual(interface["provenance"], "windows_psutil")
         self.assertEqual(interface["bytes_received"], 6000)
         self.assertEqual(interface["bytes_sent"], 7000)
+        self.assertEqual(interface["packets_received"], 60)
+        self.assertEqual(interface["packets_sent"], 70)
         self.assertIsNotNone(interface["bytes_received_per_second"])
         self.assertEqual(interface["source_mode"], "real")
+
+    def test_local_psutil_refresh_needs_no_prometheus_or_probe_source(self):
+        self.monitor.platform_name = "win32"
+        self.monitor.source_node_id = None
+        self.app.extensions["fogflow_infrastructure"].prometheus.base_url = None
+        local_node = self.app.extensions[
+            "fogflow_infrastructure"
+        ].register_local_windows_node()
+        previous_time = (
+            datetime.now(timezone.utc) - timedelta(seconds=10)
+        ).isoformat()
+        self.database.save_real_network_interfaces(
+            [
+                {
+                    "node_id": local_node["node_id"],
+                    "interface": "Ethernet",
+                    "bytes_received": 1000,
+                    "bytes_sent": 2000,
+                    "packets_received": 10,
+                    "packets_sent": 20,
+                    "bytes_received_per_second": None,
+                    "bytes_sent_per_second": None,
+                    "sampled_at": previous_time,
+                    "provenance": "windows_psutil",
+                    "source_mode": "real",
+                }
+            ]
+        )
+        counters = {
+            "Ethernet": SimpleNamespace(
+                bytes_recv=6000,
+                bytes_sent=7000,
+                packets_recv=60,
+                packets_sent=70,
+            )
+        }
+        memory = SimpleNamespace(total=16_000, available=8_000, percent=50.0)
+        disk = SimpleNamespace(total=100_000, free=40_000, percent=60.0)
+        with (
+            patch("infrastructure.psutil.cpu_percent", return_value=20.0),
+            patch("infrastructure.psutil.cpu_count", return_value=8),
+            patch("infrastructure.psutil.virtual_memory", return_value=memory),
+            patch("infrastructure.psutil.disk_usage", return_value=disk),
+            patch("infrastructure.psutil.net_io_counters", return_value=counters),
+        ):
+            response = self.client.post("/api/real/network/interfaces/refresh")
+
+        self.assertEqual(response.status_code, 200)
+        interface = response.get_json()["interfaces"][0]
+        self.assertEqual(interface["node_id"], local_node["node_id"])
+        self.assertEqual(interface["interface"], "Ethernet")
+        self.assertEqual(interface["bytes_received"], 6000)
+        self.assertEqual(interface["bytes_sent"], 7000)
+        self.assertEqual(interface["packets_received"], 60)
+        self.assertEqual(interface["packets_sent"], 70)
+        self.assertGreater(interface["bytes_received_per_second"], 0)
+        self.assertGreater(interface["bytes_sent_per_second"], 0)
+        self.assertEqual(interface["provenance"], "windows_psutil")
+        self.assertEqual(interface["source_mode"], "real")
+
+    def test_local_psutil_interface_endpoints_are_accessible_without_operator_auth(self):
+        self.monitor.platform_name = "win32"
+        self.monitor.source_node_id = None
+        infrastructure = self.app.extensions["fogflow_infrastructure"]
+        infrastructure.local_psutil_provider = WindowsPsutilMetricsProvider(
+            self.database, disk_path="C:\\"
+        )
+        counters = {
+            "Ethernet": SimpleNamespace(
+                bytes_recv=6000,
+                bytes_sent=7000,
+                packets_recv=60,
+                packets_sent=70,
+            )
+        }
+        memory = SimpleNamespace(total=16_000, available=8_000, percent=50.0)
+        disk = SimpleNamespace(total=100_000, free=40_000, percent=60.0)
+        local_headers = {
+            "Origin": "http://127.0.0.1:5173",
+        }
+        with (
+            patch("infrastructure.psutil.cpu_percent", return_value=20.0),
+            patch("infrastructure.psutil.cpu_count", return_value=8),
+            patch("infrastructure.psutil.virtual_memory", return_value=memory),
+            patch("infrastructure.psutil.disk_usage", return_value=disk),
+            patch("infrastructure.psutil.net_io_counters", return_value=counters),
+        ):
+            refreshed = self.client.post(
+                "/api/real/network/interfaces/refresh",
+                headers=local_headers,
+            )
+        self.assertEqual(refreshed.status_code, 200)
+        sample = refreshed.get_json()["interfaces"][0]
+        self.assertEqual(sample["interface"], "Ethernet")
+        self.assertEqual(sample["bytes_received"], 6000)
+        self.assertEqual(sample["bytes_sent"], 7000)
+        self.assertEqual(sample["source_mode"], "real")
+        self.assertEqual(sample["provenance"], "windows_psutil")
+
+        listed = self.client.get(
+            "/api/real/network/interfaces",
+            headers=local_headers,
+        )
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(listed.get_json()["interfaces"], refreshed.get_json()["interfaces"])
+
+        remote = self.client.get(
+            "/api/real/network/interfaces",
+            headers=local_headers,
+            environ_overrides={"REMOTE_ADDR": "192.0.2.10"},
+        )
+        self.assertEqual(remote.status_code, 200)
+
+        infrastructure.local_psutil_provider = None
+        still_accessible = self.client.get(
+            "/api/real/network/interfaces",
+        )
+        self.assertEqual(still_accessible.status_code, 200)
 
     def test_linux_interface_traffic_uses_stored_node_exporter_metrics(self):
         self._register_node(

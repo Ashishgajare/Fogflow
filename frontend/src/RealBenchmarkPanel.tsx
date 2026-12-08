@@ -9,8 +9,6 @@ import {
 } from './api'
 
 interface RealBenchmarkPanelProps {
-  adminToken: string
-  hasAdminAccess: boolean
   executions: RealTaskExecution[]
   onError: (message: string | null) => void
 }
@@ -40,23 +38,19 @@ function mergeExperiments(
 }
 
 function RealBenchmarkPanel({
-  adminToken,
-  hasAdminAccess,
   executions,
   onError,
 }: RealBenchmarkPanelProps) {
   const [experiments, setExperiments] = useState<RealBenchmarkExperiment[]>([])
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [name, setName] = useState('')
-  const [loadedToken, setLoadedToken] = useState<string | null>(null)
+  const [loaded, setLoaded] = useState(false)
   const [creating, setCreating] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [selectedExperimentId, setSelectedExperimentId] = useState<string | null>(null)
 
-  const currentAdminToken = adminToken.trim()
-  const loading = hasAdminAccess && loadedToken !== currentAdminToken
-  const authorizedExperiments =
-    hasAdminAccess && loadedToken === currentAdminToken ? experiments : []
+  const loading = !loaded
+  const availableExperiments = loaded ? experiments : []
   const terminalExecutions = useMemo(
     () =>
       executions.filter((execution) =>
@@ -65,17 +59,15 @@ function RealBenchmarkPanel({
     [executions],
   )
   const selectedExperiment =
-    authorizedExperiments.find(
+    availableExperiments.find(
       (experiment) => experiment.experiment_id === selectedExperimentId,
     ) ??
-    authorizedExperiments[0] ??
+    availableExperiments[0] ??
     null
 
   useEffect(() => {
-    const token = adminToken.trim()
-    if (!hasAdminAccess) return
     const controller = new AbortController()
-    void getRealBenchmarks(token, controller.signal)
+    void getRealBenchmarks(controller.signal)
       .then((response) => {
         setExperiments((current) => mergeExperiments(current, response.experiments))
         setSelectedExperimentId((current) =>
@@ -97,21 +89,20 @@ function RealBenchmarkPanel({
         }
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoadedToken(token)
+        if (!controller.signal.aborted) setLoaded(true)
       })
     return () => controller.abort()
-  }, [adminToken, hasAdminAccess, onError])
+  }, [onError])
 
   useEffect(() => {
     if (
-      !hasAdminAccess ||
-      loadedToken !== adminToken.trim() ||
+      !loaded ||
       !selectedExperimentId
     ) {
       return
     }
     const controller = new AbortController()
-    void getRealBenchmark(selectedExperimentId, adminToken.trim(), controller.signal)
+    void getRealBenchmark(selectedExperimentId, controller.signal)
       .then((response) =>
         setExperiments((current) =>
           mergeExperiments(current, [response.experiment]),
@@ -127,14 +118,14 @@ function RealBenchmarkPanel({
         }
       })
     return () => controller.abort()
-  }, [adminToken, hasAdminAccess, loadedToken, onError, selectedExperimentId])
+  }, [loaded, onError, selectedExperimentId])
 
   const createReport = async () => {
-    if (!hasAdminAccess || !name.trim() || selectedIds.length === 0 || creating) return
+    if (!name.trim() || selectedIds.length === 0 || creating) return
     setCreating(true)
     onError(null)
     try {
-      const response = await createRealBenchmark(name.trim(), selectedIds, adminToken.trim())
+      const response = await createRealBenchmark(name.trim(), selectedIds)
       setExperiments((current) => mergeExperiments(current, [response.experiment]))
       setSelectedExperimentId(response.experiment.experiment_id)
       setName('')
@@ -151,11 +142,11 @@ function RealBenchmarkPanel({
   }
 
   const exportReport = async (experimentId: string) => {
-    if (!hasAdminAccess || exporting) return
+    if (exporting) return
     setExporting(true)
     onError(null)
     try {
-      const csv = await getRealBenchmarkCsv(experimentId, adminToken.trim())
+      const csv = await getRealBenchmarkCsv(experimentId)
       const url = URL.createObjectURL(csv)
       const link = document.createElement('a')
       link.href = url
@@ -195,14 +186,12 @@ function RealBenchmarkPanel({
             onChange={(event) => setName(event.target.value)}
             maxLength={120}
             placeholder="e.g. Edge worker executions · December"
-            disabled={!hasAdminAccess || creating}
+            disabled={creating}
           />
         </label>
         <div className="real-benchmark-task-picker">
           <strong>Include persisted terminal task executions</strong>
-          {!hasAdminAccess ? (
-            <p>Enter the operator token above to load protected execution records.</p>
-          ) : terminalExecutions.length === 0 ? (
+          {terminalExecutions.length === 0 ? (
             <p>No terminal Real-World worker executions are available yet.</p>
           ) : (
             terminalExecutions.map((execution) => (
@@ -232,7 +221,6 @@ function RealBenchmarkPanel({
           className="control-button control-button--generate"
           onClick={() => void createReport()}
           disabled={
-            !hasAdminAccess ||
             !name.trim() ||
             selectedIds.length === 0 ||
             creating
@@ -248,9 +236,9 @@ function RealBenchmarkPanel({
           <select
             value={selectedExperiment?.experiment_id ?? ''}
             onChange={(event) => setSelectedExperimentId(event.target.value)}
-            disabled={loading || authorizedExperiments.length === 0}
+            disabled={loading || availableExperiments.length === 0}
           >
-            {authorizedExperiments.map((experiment) => (
+            {availableExperiments.map((experiment) => (
               <option key={experiment.experiment_id} value={experiment.experiment_id}>
                 {new Date(experiment.created_at).toLocaleString()} · {experiment.name}
               </option>
@@ -258,7 +246,7 @@ function RealBenchmarkPanel({
           </select>
         </label>
         {loading && <p>Loading saved Real-World reports…</p>}
-        {!loading && authorizedExperiments.length === 0 && (
+        {!loading && availableExperiments.length === 0 && (
           <p>No measured reports saved. Reports require actual terminal executions.</p>
         )}
       </div>
@@ -277,7 +265,7 @@ function RealBenchmarkPanel({
               type="button"
               className="control-button control-button--secondary"
               onClick={() => void exportReport(selectedExperiment.experiment_id)}
-              disabled={exporting || !hasAdminAccess}
+              disabled={exporting}
             >
               {exporting ? 'Preparing CSV…' : 'Export CSV'}
             </button>

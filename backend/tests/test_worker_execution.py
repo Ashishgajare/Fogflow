@@ -47,7 +47,6 @@ class WorkerShutdownTests(unittest.TestCase):
 
 class NativeWorkerExecutionTests(unittest.TestCase):
     registration_secret = "test-registration-secret-0123456789"
-    admin_secret = "test-admin-token-0123456789abcdef"
     worker_token = ""
 
     def setUp(self):
@@ -60,15 +59,11 @@ class NativeWorkerExecutionTests(unittest.TestCase):
                 "PROMETHEUS_URL": None,
                 "NETWORK_PROBE_SOURCE_NODE_ID": "source",
                 "FOGFLOW_WORKER_REGISTRATION_TOKEN": self.registration_secret,
-                "FOGFLOW_WORKER_ADMIN_TOKEN": self.admin_secret,
                 "FOGFLOW_WORKER_EXECUTION_TIMEOUT_SECONDS": 1,
                 "FOGFLOW_WORKER_RETRY_LIMIT": 1,
             }
         )
         self.client = self.app.test_client()
-        self.client.environ_base["HTTP_AUTHORIZATION"] = (
-            "Bearer " + self.admin_secret
-        )
         self.database = self.app.extensions["fogflow_database"]
         self.infrastructure = self.app.extensions["fogflow_infrastructure"]
         self.client.put("/api/mode", json={"mode": OperatingMode.REAL.value})
@@ -205,7 +200,6 @@ class NativeWorkerExecutionTests(unittest.TestCase):
     def _schedule(self):
         return self.client.post(
             f"/api/real/tasks/{self.task['task_id']}/schedule",
-            headers={"Authorization": f"Bearer {self.admin_secret}"},
             json={"algorithm": "least_loaded"},
         )
 
@@ -235,25 +229,14 @@ class NativeWorkerExecutionTests(unittest.TestCase):
             json={"resources": self._resources()},
         )
         self.assertEqual(unauthenticated_heartbeat.status_code, 401)
-        self.assertEqual(
-            self.client.get(
-                "/api/real/workers", headers={"Authorization": ""}
-            ).status_code,
-            401,
-        )
-        self.assertEqual(
-            self.client.get(
-                "/api/real/executions", headers={"Authorization": ""}
-            ).status_code,
-            401,
-        )
+        self.assertEqual(self.client.get("/api/real/workers").status_code, 200)
+        self.assertEqual(self.client.get("/api/real/executions").status_code, 200)
         self.assertEqual(
             self.client.post(
                 f"/api/real/tasks/{self.task['task_id']}/schedule",
-                headers={"Authorization": ""},
                 json={"algorithm": "least_loaded"},
             ).status_code,
-            401,
+            200,
         )
         heartbeat = self.client.post(
             "/api/real/workers/worker-edge-1/heartbeat",
@@ -274,16 +257,10 @@ class NativeWorkerExecutionTests(unittest.TestCase):
         )
         self.assertEqual(duplicate.status_code, 409)
 
-    def test_authenticated_cancellation_of_queued_work(self):
+    def test_cancellation_of_queued_work_needs_no_operator_auth(self):
         self.assertEqual(self._schedule().status_code, 200)
-        unauthenticated = self.client.post(
-            f"/api/real/executions/{self.task['task_id']}/cancel",
-            headers={"Authorization": ""},
-        )
-        self.assertEqual(unauthenticated.status_code, 401)
         cancelled = self.client.post(
-            f"/api/real/executions/{self.task['task_id']}/cancel",
-            headers={"Authorization": f"Bearer {self.admin_secret}"},
+            f"/api/real/executions/{self.task['task_id']}/cancel"
         )
         self.assertEqual(cancelled.status_code, 200)
         self.assertEqual(
@@ -346,14 +323,6 @@ class NativeWorkerExecutionTests(unittest.TestCase):
         self.assertEqual(duplicate_schedule.status_code, 409)
 
     def test_real_benchmark_report_uses_actual_terminal_execution_records(self):
-        admin_headers = {"Authorization": f"Bearer {self.admin_secret}"}
-        self.assertEqual(
-            self.client.get(
-                "/api/real/benchmarks", headers={"Authorization": ""}
-            ).status_code,
-            401,
-        )
-
         second_task = {
             **self.task,
             "task_id": "worker-task-2",
@@ -385,7 +354,6 @@ class NativeWorkerExecutionTests(unittest.TestCase):
         ):
             scheduled = self.client.post(
                 f"/api/real/tasks/{task_id}/schedule",
-                headers=admin_headers,
                 json={"algorithm": algorithm},
             )
             self.assertEqual(
@@ -415,13 +383,11 @@ class NativeWorkerExecutionTests(unittest.TestCase):
             if task_id == self.task["task_id"]:
                 pending_report = self.client.post(
                     "/api/real/benchmarks",
-                    headers=admin_headers,
                     json={"name": "Pending task", "task_ids": [second_task["task_id"]]},
                 )
                 self.assertEqual(pending_report.status_code, 409)
                 missing_report = self.client.post(
                     "/api/real/benchmarks",
-                    headers=admin_headers,
                     json={"name": "Missing task", "task_ids": ["unknown-task"]},
                 )
                 self.assertEqual(missing_report.status_code, 409)
@@ -460,7 +426,6 @@ class NativeWorkerExecutionTests(unittest.TestCase):
 
         created = self.client.post(
             "/api/real/benchmarks",
-            headers=admin_headers,
             json={
                 "name": "Controlled actual worker observation test",
                 "task_ids": [self.task["task_id"], second_task["task_id"]],
@@ -505,17 +470,15 @@ class NativeWorkerExecutionTests(unittest.TestCase):
         )
 
         listed = self.client.get(
-            "/api/real/benchmarks", headers=admin_headers
+            "/api/real/benchmarks"
         ).get_json()
         self.assertEqual(len(listed["experiments"]), 1)
         details = self.client.get(
             f"/api/real/benchmarks/{experiment['experiment_id']}",
-            headers=admin_headers,
         )
         self.assertEqual(details.status_code, 200)
         exported = self.client.get(
             f"/api/real/benchmarks/{experiment['experiment_id']}/results.csv",
-            headers=admin_headers,
         )
         self.assertEqual(exported.status_code, 200)
         self.assertIn("text/csv", exported.content_type)
@@ -524,7 +487,7 @@ class NativeWorkerExecutionTests(unittest.TestCase):
         self.client.put("/api/mode", json={"mode": "demo"})
         self.assertEqual(
             self.client.get(
-                "/api/real/benchmarks", headers=admin_headers
+                "/api/real/benchmarks"
             ).status_code,
             409,
         )
@@ -536,9 +499,8 @@ class NativeWorkerExecutionTests(unittest.TestCase):
         self.assertEqual(self._start(self.task["task_id"]).status_code, 200)
 
         time.sleep(1.05)
-        admin_headers = {"Authorization": f"Bearer {self.admin_secret}"}
         first_reap = self.client.get(
-            "/api/real/executions", headers=admin_headers
+            "/api/real/executions"
         ).get_json()
         first = first_reap["executions"][0]
         self.assertEqual(first["status"], "QUEUED")
@@ -549,7 +511,7 @@ class NativeWorkerExecutionTests(unittest.TestCase):
         self.assertEqual(self._start(self.task["task_id"]).status_code, 200)
         time.sleep(1.05)
         final = self.client.get(
-            "/api/real/executions", headers=admin_headers
+            "/api/real/executions"
         ).get_json()["executions"][0]
         self.assertEqual(final["status"], "TIMED_OUT")
         self.assertEqual(final["attempt_count"], 2)
@@ -562,7 +524,7 @@ class NativeWorkerExecutionTests(unittest.TestCase):
                 (old_heartbeat, "worker-edge-1"),
             )
         workers = self.client.get(
-            "/api/real/workers", headers=admin_headers
+            "/api/real/workers"
         ).get_json()["workers"]
         self.assertEqual(workers[0]["status"], "OFFLINE")
 

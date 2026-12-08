@@ -159,6 +159,8 @@ class WindowsPsutilMetricsProvider:
                     "interface": interface,
                     "bytes_received": counter.bytes_recv,
                     "bytes_sent": counter.bytes_sent,
+                    "packets_received": counter.packets_recv,
+                    "packets_sent": counter.packets_sent,
                     "bytes_received_per_second": receive_rate,
                     "bytes_sent_per_second": transmit_rate,
                     "sampled_at": sampled_at,

@@ -141,45 +141,6 @@
   padding: 5px 8px;
 }
 
-.operator-token-selector {
-  align-items: flex-start;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.operator-token-control {
-  display: flex;
-  gap: 4px;
-}
-
-.operator-token-selector input {
-  background: var(--surface-low);
-  border: 1px solid var(--line-strong);
-  border-radius: 5px;
-  color: var(--text);
-  font: inherit;
-  font-size: 11px;
-  min-width: 150px;
-  padding: 5px 8px;
-}
-
-.operator-token-control button {
-  background: var(--surface-high);
-  border: 1px solid var(--line-strong);
-  border-radius: 5px;
-  color: var(--text);
-  cursor: pointer;
-  font: inherit;
-  font-size: 11px;
-  padding: 5px 8px;
-}
-
-.operator-token-control button:disabled {
-  cursor: default;
-  opacity: 0.55;
-}
-
 .mode-badge {
   border: 1px solid rgb(78 222 163 / 28%);
   border-radius: 5px;
@@ -2201,15 +2162,8 @@
     padding: 5px;
   }
 
-  .mode-selector > .section-label,
-  .operator-token-selector > .section-label {
+  .mode-selector > .section-label {
     font-size: 8px;
-  }
-
-  .operator-token-selector input {
-    min-width: 100px;
-    width: 100px;
-    padding: 5px;
   }
 
   .mode-badge {
@@ -2382,12 +2336,6 @@
 
   .mode-badge {
     display: none;
-  }
-
-  .operator-token-selector input {
-    min-width: 70px;
-    width: 70px;
-    font-size: 9px;
   }
 
   .connection-badge {

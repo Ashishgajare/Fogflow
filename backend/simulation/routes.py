@@ -1,11 +1,8 @@
-import hmac
 import csv
-import ipaddress
 import io
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urlsplit
 
 from flask import Blueprint, current_app, jsonify, make_response, request
 from werkzeug.exceptions import BadRequest, UnsupportedMediaType
@@ -19,7 +16,8 @@ from simulation.benchmark_reporting import (
 )
 from simulation.engine import SimulationEngine, SimulationError, _number
 from simulation.models import WORKLOAD_NAMES
-from simulation.scheduler import ALGORITHMS, SchedulingError
+from simulation.scheduler import ALGORITHMS, ALGORITHM_LABELS, SchedulingError
+from simulation.virtual_fog_lab import VirtualFogLab
 
 
 api = Blueprint("simulation_api", __name__)
@@ -39,15 +37,6 @@ TASK_FIELDS = {
     "priority",
     "deadline_seconds",
 }
-WORKER_PROTOCOL_ENDPOINTS = {
-    "simulation_api.register_real_worker",
-    "simulation_api.heartbeat_real_worker",
-    "simulation_api.poll_real_worker_task",
-    "simulation_api.start_real_worker_task",
-    "simulation_api.report_real_worker_result",
-}
-
-
 def _engine() -> SimulationEngine:
     try:
         return _mode_manager().require_demo_provider().engine
@@ -97,6 +86,10 @@ def _worker_service():
     return current_app.extensions["fogflow_worker_service"]
 
 
+def _virtual_fog_lab() -> VirtualFogLab:
+    return current_app.extensions["fogflow_virtual_fog_lab"]
+
+
 def _json_object() -> dict[str, Any]:
     if not request.data:
         return {}
@@ -120,6 +113,171 @@ def _pagination_args() -> tuple[int, int]:
     if offset < 0:
         raise SimulationError("offset must be zero or greater.")
     return limit, offset
+
+
+@api.get("/virtual-fog/nodes")
+def get_virtual_fog_nodes():
+    return jsonify(_virtual_fog_lab().list_nodes())
+
+
+@api.delete("/virtual-fog/nodes")
+def clear_virtual_fog_nodes():
+    return jsonify(_virtual_fog_lab().clear_nodes())
+
+
+@api.post("/virtual-fog/nodes/generate")
+def generate_virtual_fog_nodes():
+    body = _json_object()
+    allowed = {
+        "count",
+        "hardware_profile",
+        "utilization",
+        "overrides",
+        "availability_percent",
+        "failure_probability",
+        "recovery_probability",
+        "randomize",
+        "random_seed",
+    }
+    if "count" not in body or set(body) - allowed:
+        raise SimulationError("Provide count and optional virtual hardware and failure settings.")
+    return jsonify(
+        _virtual_fog_lab().generate_nodes(
+            body["count"],
+            body.get("hardware_profile", "heterogeneous"),
+            body.get("utilization", "variable"),
+            overrides=body.get("overrides"),
+            availability_percent=body.get("availability_percent", 100),
+            failure_probability=body.get("failure_probability", 0),
+            recovery_probability=body.get("recovery_probability", 0),
+            randomize=body.get("randomize", False),
+            random_seed=body.get("random_seed"),
+        )
+    ), 201
+
+
+@api.post("/virtual-fog/nodes/regenerate")
+def regenerate_virtual_fog_nodes():
+    body = _json_object()
+    if set(body) != {"node_ids", "random_seed"}:
+        raise SimulationError("Provide node_ids and random_seed to regenerate virtual device configurations.")
+    return jsonify(
+        _virtual_fog_lab().regenerate_nodes(
+            body["node_ids"], body["random_seed"]
+        )
+    )
+
+
+@api.get("/virtual-fog/observations")
+def get_virtual_fog_observations():
+    limit, offset = _pagination_args()
+    return jsonify(_virtual_fog_lab().list_observations(limit, offset))
+
+
+@api.get("/virtual-fog/tasks")
+def get_virtual_fog_tasks():
+    limit, offset = _pagination_args()
+    return jsonify(_virtual_fog_lab().list_tasks(limit, offset))
+
+
+@api.delete("/virtual-fog/tasks")
+def clear_virtual_fog_tasks():
+    return jsonify(_virtual_fog_lab().clear_tasks())
+
+
+@api.post("/virtual-fog/tasks/generate")
+def generate_virtual_fog_tasks():
+    body = _json_object()
+    allowed = {
+        "count",
+        "operations",
+        "measurement_ids",
+        "random_seed",
+        "observations_per_task",
+    }
+    if "count" not in body or "operations" not in body or set(body) - allowed:
+        raise SimulationError("Provide count and operations, with optional measurement_ids.")
+    return jsonify(
+        _virtual_fog_lab().generate_tasks(
+            count=body["count"],
+            operations=body["operations"],
+            measurement_ids=body.get("measurement_ids"),
+            random_seed=body.get("random_seed"),
+            observations_per_task=body.get("observations_per_task", 1),
+        )
+    ), 201
+
+
+@api.get("/virtual-fog/algorithms")
+def get_virtual_fog_algorithms():
+    return jsonify(
+        source_mode="virtual",
+        provenance="SIMULATED",
+        algorithms=[
+            {"id": algorithm, "label": label}
+            for algorithm, label in sorted(ALGORITHM_LABELS.items())
+            if algorithm in ALGORITHMS
+        ],
+    )
+
+
+@api.post("/virtual-fog/experiments")
+def run_virtual_fog_experiment():
+    body = _json_object()
+    allowed = {
+        "task_ids",
+        "algorithms",
+        "repetitions",
+        "requirements",
+        "failure_probability",
+        "recovery_probability",
+        "adaptive_weights",
+        "selected_node_ids",
+        "random_seed",
+        "processing_repetitions",
+        "concurrent_tasks",
+    }
+    if "algorithms" not in body or set(body) - allowed:
+        raise SimulationError("Provide algorithms and optional repetition, task, resource, and failure settings.")
+    experiment = _virtual_fog_lab().run_experiment(
+        task_ids=body.get("task_ids"),
+        algorithms=body["algorithms"],
+        repetitions=body.get("repetitions", 1),
+        requirements=body.get("requirements"),
+        failure_probability=body.get("failure_probability", 0),
+        recovery_probability=body.get("recovery_probability", 0),
+        adaptive_weights=body.get("adaptive_weights"),
+        selected_node_ids=body.get("selected_node_ids"),
+        random_seed=body.get("random_seed"),
+        processing_repetitions=body.get("processing_repetitions", 1),
+        concurrent_tasks=body.get("concurrent_tasks", 1),
+    )
+    return jsonify(source_mode="virtual", experiment=experiment), 201
+
+
+@api.get("/virtual-fog/experiments")
+def list_virtual_fog_experiments():
+    limit, offset = _pagination_args()
+    return jsonify(_virtual_fog_lab().list_experiments(limit, offset))
+
+
+@api.get("/virtual-fog/experiments/<experiment_id>")
+def get_virtual_fog_experiment(experiment_id: str):
+    return jsonify(
+        source_mode="virtual",
+        experiment=_virtual_fog_lab().get_experiment(experiment_id),
+    )
+
+
+@api.get("/virtual-fog/experiments/<experiment_id>/results.csv")
+def export_virtual_fog_experiment(experiment_id: str):
+    output = _virtual_fog_lab().export_csv(experiment_id)
+    response = make_response(output)
+    response.headers["Content-Type"] = "text/csv; charset=utf-8"
+    response.headers["Content-Disposition"] = (
+        f'attachment; filename="{experiment_id}.csv"'
+    )
+    return response
 
 
 def _validate_task_specification(value: Any) -> dict[str, Any]:
@@ -172,7 +330,6 @@ def get_mode():
 
 @api.put("/mode")
 def set_mode():
-    _require_admin()
     body = _json_object()
     if set(body) != {"mode"}:
         raise SimulationError("Only mode is accepted.")
@@ -188,47 +345,7 @@ def set_mode():
 
 @api.get("/mode/status")
 def get_mode_status():
-    return jsonify(
-        **_mode_manager().status(),
-        local_trust_mode=current_app.config["FOGFLOW_LOCAL_TRUST_MODE"],
-    )
-
-
-@api.before_request
-def enforce_local_trust_boundary():
-    if (
-        not current_app.config["FOGFLOW_LOCAL_TRUST_MODE"]
-        or request.endpoint in WORKER_PROTOCOL_ENDPOINTS
-    ):
-        return
-
-    origin = request.headers.get("Origin")
-    local_hosts = {"localhost", "127.0.0.1"}
-    try:
-        browser_origin = urlsplit(origin) if origin is not None else None
-        local_target = urlsplit(f"//{request.host}").hostname in local_hosts and (
-            browser_origin is None
-            or (
-                browser_origin.scheme in {"http", "https"}
-                and browser_origin.hostname in local_hosts
-            )
-        )
-    except ValueError:
-        local_target = False
-    if (
-        request.remote_addr not in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
-        or not local_target
-        or any(
-            name.lower() in {"forwarded", "x-real-ip"}
-            or name.lower().startswith("x-forwarded-")
-            for name in request.headers.keys()
-        )
-    ):
-        raise ProviderError(
-            "local_trust",
-            "Local Trust Mode requires a direct localhost connection.",
-            403,
-        )
+    return jsonify(**_mode_manager().status())
 
 
 @api.errorhandler(ProviderError)
@@ -239,7 +356,7 @@ def handle_provider_error(error: ProviderError):
 
 @api.get("/real/sensors/measurements")
 def get_real_sensor_measurements():
-    _require_real_admin()
+    _require_real_mode()
     limit_value = request.args.get("limit", "100")
     offset_value = request.args.get("offset", "0")
     source = request.args.get("source")
@@ -269,18 +386,22 @@ def get_real_sensor_measurements():
 
 @api.post("/real/sensors/refresh")
 def refresh_real_sensor_measurements():
-    _require_real_admin()
+    provider = _real_provider()
     if _json_object():
         raise SimulationError("Sensor refresh does not accept request fields.")
-    provider = _real_provider()
     result = provider.refresh_openaq()
     measurements = provider.list_measurements(limit=100, offset=0, source="openaq")
-    return jsonify(refresh=result, **measurements)
+    return jsonify(
+        refresh=result,
+        stations=result["stations"],
+        station_count=result["station_count"],
+        **measurements,
+    )
 
 
 @api.post("/real/tasks/generate")
 def generate_real_task():
-    _require_real_admin()
+    _require_real_mode()
     body = _json_object()
     if set(body) != {"measurement_id", "operation"}:
         raise SimulationError("Only measurement_id and operation are accepted.")
@@ -300,7 +421,7 @@ def generate_real_task():
 
 @api.post("/real/tasks/<task_id>/schedule")
 def schedule_real_task(task_id: str):
-    _require_real_admin()
+    _require_real_mode()
     body = _json_object()
     allowed = {
         "algorithm",
@@ -375,7 +496,7 @@ def schedule_real_task(task_id: str):
 
 @api.get("/real/tasks")
 def get_real_tasks():
-    _require_real_admin()
+    _require_real_mode()
     limit, offset = _pagination_args()
     database = current_app.extensions["fogflow_database"]
     return jsonify(
@@ -398,7 +519,7 @@ def register_real_worker():
 
 @api.get("/real/workers")
 def get_real_workers():
-    _require_real_admin()
+    _require_real_mode()
     return jsonify(_worker_service().list_workers())
 
 
@@ -453,7 +574,7 @@ def report_real_worker_result(worker_id: str, task_id: str):
 
 @api.get("/real/executions")
 def get_real_executions():
-    _require_real_admin()
+    _require_real_mode()
     limit, offset = _pagination_args()
     worker_service = _worker_service()
     worker_service.reap_expired_executions()
@@ -469,7 +590,7 @@ def get_real_executions():
 
 @api.post("/real/executions/<task_id>/cancel")
 def cancel_real_execution(task_id: str):
-    _require_real_admin()
+    _require_real_mode()
     if not current_app.extensions["fogflow_database"].cancel_real_execution(
         task_id, datetime.now(timezone.utc).isoformat()
     ):
@@ -494,71 +615,16 @@ def _bearer_token() -> str | None:
     return token.strip()
 
 
-def _require_real_admin() -> None:
+def _require_real_mode() -> None:
     try:
         _mode_manager().require_real_provider()
     except ModeAccessError as exc:
         raise SimulationError(str(exc), 409) from exc
 
-    _require_admin()
-
-
-def _require_admin() -> None:
-    if current_app.config["FOGFLOW_LOCAL_TRUST_MODE"]:
-        return
-    expected = current_app.config.get("FOGFLOW_WORKER_ADMIN_TOKEN")
-    if not expected:
-        raise ProviderError(
-            "worker_auth",
-            "Real-World operator actions are disabled; configure FOGFLOW_WORKER_ADMIN_TOKEN.",
-            503,
-        )
-    supplied = _bearer_token()
-    if not supplied or not hmac.compare_digest(supplied, expected):
-        raise ProviderError("worker_auth", "Administrator authentication failed.", 401)
-
-
-def _require_local_monitoring_access() -> None:
-    remote_addr = request.remote_addr
-    try:
-        is_loopback = bool(
-            remote_addr and ipaddress.ip_address(remote_addr).is_loopback
-        )
-    except ValueError:
-        is_loopback = False
-
-    def is_local_host(value: str) -> bool:
-        try:
-            parsed = urlsplit(value if "://" in value else f"//{value}")
-            if parsed.scheme and parsed.scheme not in {"http", "https"}:
-                return False
-            hostname = parsed.hostname
-            return bool(
-                hostname == "localhost"
-                or (
-                    hostname
-                    and ipaddress.ip_address(hostname).is_loopback
-                )
-            )
-        except ValueError:
-            return False
-
-    origin = request.headers.get("Origin")
-    if (
-        not is_loopback
-        or not is_local_host(request.host)
-        or (origin is not None and not is_local_host(origin))
-    ):
-        raise ProviderError(
-            "local_monitoring",
-            "Local Windows monitoring is only available to this computer.",
-            403,
-        )
-
 
 @api.get("/real/scheduling/decisions")
 def get_real_scheduling_decisions():
-    _require_real_admin()
+    _require_real_mode()
     limit, offset = _pagination_args()
     task_id = request.args.get("task_id")
     if task_id is not None and not task_id.strip():
@@ -577,13 +643,13 @@ def get_real_scheduling_decisions():
 
 @api.get("/real/nodes")
 def get_real_nodes():
-    _require_real_admin()
+    _require_real_mode()
     return jsonify(_real_infrastructure().list_nodes())
 
 
 @api.post("/real/nodes/local")
 def register_local_real_node():
-    _require_real_admin()
+    _require_real_mode()
     if _json_object():
         raise SimulationError("Local node registration does not accept request fields.")
     node = _real_infrastructure().register_local_windows_node()
@@ -595,7 +661,6 @@ def register_local_real_node():
 
 @api.post("/real/nodes/local/monitor")
 def refresh_local_real_node():
-    _require_local_monitoring_access()
     if _json_object():
         raise SimulationError("Local monitoring does not accept request fields.")
     infrastructure = _real_infrastructure()
@@ -613,7 +678,7 @@ def refresh_local_real_node():
 
 @api.post("/real/nodes")
 def register_real_node():
-    _require_real_admin()
+    _require_real_mode()
     body = _json_object()
     required = {
         "node_id",
@@ -633,7 +698,7 @@ def register_real_node():
 
 @api.delete("/real/nodes/<node_id>")
 def remove_real_node(node_id: str):
-    _require_real_admin()
+    _require_real_mode()
     database = current_app.extensions["fogflow_database"]
     if any(worker["node_id"] == node_id for worker in database.list_real_workers()):
         raise ProviderError(
@@ -648,7 +713,7 @@ def remove_real_node(node_id: str):
 
 @api.post("/real/nodes/refresh")
 def refresh_real_node_metrics():
-    _require_real_admin()
+    _require_real_mode()
     if _json_object():
         raise SimulationError("Node metrics refresh does not accept request fields.")
     return jsonify(_real_infrastructure().refresh_metrics())
@@ -656,13 +721,13 @@ def refresh_real_node_metrics():
 
 @api.get("/real/network/links")
 def get_real_network_links():
-    _require_real_admin()
+    _require_real_mode()
     return jsonify(_real_network_monitor().list_links())
 
 
 @api.post("/real/network/links/test")
 def test_real_network_link():
-    _require_real_admin()
+    _require_real_mode()
     body = _json_object()
     allowed = {"source_node_id", "destination_node_id", "count", "timeout_ms"}
     required = {"source_node_id", "destination_node_id"}
@@ -690,7 +755,7 @@ def test_real_network_link():
 
 @api.post("/real/network/bandwidth-test")
 def test_real_network_bandwidth():
-    _require_real_admin()
+    _require_real_mode()
     body = _json_object()
     allowed = {"source_node_id", "destination_node_id", "duration_seconds"}
     required = {"source_node_id", "destination_node_id"}
@@ -714,13 +779,11 @@ def test_real_network_bandwidth():
 
 @api.get("/real/network/interfaces")
 def get_real_network_interfaces():
-    _require_real_admin()
     return jsonify(_real_network_monitor().list_interface_traffic())
 
 
 @api.post("/real/network/interfaces/refresh")
 def refresh_real_network_interfaces():
-    _require_real_admin()
     if _json_object():
         raise SimulationError("Network interface refresh does not accept request fields.")
     return jsonify(_real_network_monitor().refresh_interface_traffic())
@@ -891,7 +954,7 @@ def export_benchmark_results(benchmark_id: str):
 
 @api.get("/real/benchmarks")
 def list_real_benchmark_experiments():
-    _require_real_admin()
+    _require_real_mode()
     database = current_app.extensions["fogflow_database"]
     return jsonify(
         source_mode="real",
@@ -902,7 +965,7 @@ def list_real_benchmark_experiments():
 
 @api.post("/real/benchmarks")
 def create_real_benchmark():
-    _require_real_admin()
+    _require_real_mode()
     body = _json_object()
     if set(body) != {"name", "task_ids"}:
         raise SimulationError("Only name and task_ids are accepted.")
@@ -916,7 +979,7 @@ def create_real_benchmark():
 
 @api.get("/real/benchmarks/<experiment_id>")
 def get_real_benchmark(experiment_id: str):
-    _require_real_admin()
+    _require_real_mode()
     experiment = current_app.extensions["fogflow_database"].get_real_benchmark_experiment(
         experiment_id
     )
@@ -927,7 +990,7 @@ def get_real_benchmark(experiment_id: str):
 
 @api.get("/real/benchmarks/<experiment_id>/results.csv")
 def export_real_benchmark_results(experiment_id: str):
-    _require_real_admin()
+    _require_real_mode()
     experiment = current_app.extensions["fogflow_database"].get_real_benchmark_experiment(
         experiment_id
     )

@@ -36,6 +36,7 @@ import SmartCityMap, { type MapAllocation } from './SmartCityMap'
 import AlgorithmComparison from './AlgorithmComparison'
 import BenchmarkPage from './BenchmarkPage'
 import RealWorldDashboard from './RealWorldDashboard'
+import VirtualFogLab from './VirtualFogLab'
 import {
   CITY_SENSORS,
   getCityComputeNodes,
@@ -46,7 +47,7 @@ import './App.css'
 
 export type ConnectionState = 'checking' | 'connected' | 'disconnected'
 
-type WorkspacePage = 'overview' | 'comparison' | 'benchmarks' | 'settings'
+type WorkspacePage = 'overview' | 'comparison' | 'benchmarks' | 'settings' | 'virtual-fog'
 
 interface NavigationItem {
   icon: string
@@ -63,6 +64,7 @@ const navigation: NavigationItem[] = [
   { icon: 'compare_arrows', label: 'Algorithm Comparison', page: 'comparison' },
   { icon: 'science', label: 'Experiments (Benchmarks)', page: 'benchmarks' },
   { icon: 'tune', label: 'Settings', page: 'settings' },
+  { icon: 'biotech', label: 'Virtual Fog Lab', page: 'virtual-fog' },
 ]
 
 const nodeTones: Record<NodeTelemetry['node_type'], string> = {
@@ -141,11 +143,7 @@ function Dashboard({
   const [tasks, setTasks] = useState<TaskRecord[]>([])
   const [metrics, setMetrics] = useState<MetricsResponse | null>(null)
   const [mode, setMode] = useState<OperatingMode | null>(null)
-  const [localTrustMode, setLocalTrustMode] = useState(false)
   const [modeStatus, setModeStatus] = useState<ModeStatusResponse | null>(null)
-  const [adminToken, setAdminToken] = useState('')
-  const [adminTokenDraft, setAdminTokenDraft] = useState('')
-  const hasAdminAccess = localTrustMode || Boolean(adminToken.trim())
   const [realMeasurements, setRealMeasurements] = useState<RealMeasurement[]>([])
   const [realComputeNodes, setRealComputeNodes] = useState<RealComputeNode[]>([])
   const [loading, setLoading] = useState(true)
@@ -172,16 +170,15 @@ function Dashboard({
   const [scrollTarget, setScrollTarget] = useState('overview')
   const [scrollRequest, setScrollRequest] = useState(0)
   const busyRef = useRef(false)
-  const visibleNavigation =
+  const visibleNavigation: NavigationItem[] =
     mode === 'real'
       ? [
           { icon: 'grid_view', label: 'Real-World Overview', target: 'real-overview' },
           { icon: 'sensors', label: 'Environmental Sensors', target: 'real-sensors' },
           { icon: 'hub', label: 'Infrastructure', target: 'real-infrastructure' },
-          { icon: 'lan', label: 'Network Topology', target: 'real-network' },
           { icon: 'schedule', label: 'Scheduling', target: 'real-scheduling' },
           { icon: 'memory', label: 'Workers & Executions', target: 'real-workers' },
-          { icon: 'query_stats', label: 'Benchmarking', target: 'real-benchmarks' },
+          { icon: 'biotech', label: 'Virtual Fog Lab', page: 'virtual-fog' },
         ]
       : navigation
 
@@ -214,16 +211,6 @@ function Dashboard({
     setActiveNavigation('Algorithm Comparison')
   }
 
-  const applyAdminToken = () => {
-    const nextToken = adminTokenDraft.trim()
-    if (nextToken === adminToken) return
-    setAdminToken(nextToken)
-    setRealMeasurements([])
-    setRealComputeNodes([])
-    setError(null)
-    setNotice(nextToken ? 'Operator token applied in page memory.' : null)
-  }
-
   const refreshData = useCallback(
     async (signal?: AbortSignal): Promise<boolean> => {
       if (mode === null) return false
@@ -246,15 +233,9 @@ function Dashboard({
               : 'Could not load real-world provider status.',
           )
         }
-        if (!hasAdminAccess) {
-          setRealMeasurements([])
-          setRealComputeNodes([])
-          setLoading(false)
-          return healthResult.status === 'fulfilled'
-        }
         const [measurementsResult, nodesResult] = await Promise.allSettled([
-          getRealMeasurements(adminToken.trim(), 100, signal),
-          getRealNodes(adminToken.trim(), signal),
+          getRealMeasurements(100, signal),
+          getRealNodes(signal),
         ])
         if (signal?.aborted) return false
         if (measurementsResult.status === 'fulfilled') {
@@ -341,7 +322,7 @@ function Dashboard({
       setLoading(false)
       return healthResult.status === 'fulfilled'
     },
-    [adminToken, hasAdminAccess, mode, onConnectionChange],
+    [mode, onConnectionChange],
   )
 
   useEffect(() => {
@@ -349,7 +330,6 @@ function Dashboard({
     getModeStatus(controller.signal)
       .then((status) => {
         if (!controller.signal.aborted) {
-          setLocalTrustMode(status.local_trust_mode)
           setMode(status.mode)
           setModeStatus(status)
         }
@@ -426,10 +406,6 @@ function Dashboard({
 
   const changeMode = async (nextMode: OperatingMode) => {
     if (mode === null || nextMode === mode || busyRef.current) return
-    if (!hasAdminAccess) {
-      setError('Enter and apply the operator token to change the active mode.')
-      return
-    }
     const confirmed = window.confirm(
       `Switch to ${nextMode === 'demo' ? 'Demo Mode' : 'Real-World Mode'}? ` +
       'The backend will change the active data provider. Saved data is not deleted.',
@@ -440,7 +416,7 @@ function Dashboard({
     setError(null)
     setNotice(null)
     try {
-      const response = await setOperatingMode(nextMode, adminToken.trim())
+      const response = await setOperatingMode(nextMode)
       setMode(response.mode)
       setModeStatus(null)
       setRealMeasurements([])
@@ -756,41 +732,6 @@ function Dashboard({
               <option value="real">Real-World Mode</option>
             </select>
           </label>
-          {localTrustMode ? (
-            <div className="mode-selector">
-              <span className="mode-badge mode-badge--unknown">LOCAL TRUST MODE</span>
-              <small>Administrative controls are available to local users.</small>
-            </div>
-          ) : (
-            <form
-              className="operator-token-selector"
-              onSubmit={(event) => {
-                event.preventDefault()
-                applyAdminToken()
-              }}
-            >
-              <label className="section-label" htmlFor="fogflow-operator-token">
-                Operator token
-              </label>
-              <div className="operator-token-control">
-                <input
-                  id="fogflow-operator-token"
-                  type="password"
-                  autoComplete="off"
-                  aria-label="FogFlow operator token"
-                  value={adminTokenDraft}
-                  onChange={(event) => setAdminTokenDraft(event.target.value)}
-                  placeholder="Required for mode and Real-World data"
-                />
-                <button
-                  type="submit"
-                  disabled={adminTokenDraft.trim() === adminToken}
-                >
-                  Apply
-                </button>
-              </div>
-            </form>
-          )}
           {mode ? (
             <span className={`mode-badge mode-badge--${mode}`}>
               {mode === 'demo' ? 'DEMO DATA' : 'REAL-WORLD MODE'}
@@ -840,11 +781,10 @@ function Dashboard({
                 </div>
               </section>
             </div>
+          ) : workspacePage === 'virtual-fog' ? (
+            <VirtualFogLab />
           ) : mode === 'real' ? (
             <RealWorldDashboard
-              key={adminToken}
-              adminToken={adminToken}
-              hasAdminAccess={hasAdminAccess}
               status={modeStatus}
               measurements={realMeasurements}
               computeNodes={realComputeNodes}

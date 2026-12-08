@@ -400,8 +400,6 @@ class SimulationEngineTests(unittest.TestCase):
 
 
 class SimulationApiTests(unittest.TestCase):
-    admin_token = "test-admin-token-0123456789abcdef"
-
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.app = create_app(
@@ -409,13 +407,12 @@ class SimulationApiTests(unittest.TestCase):
                 "TESTING": True,
                 "DATABASE": str(Path(self.temp_dir.name) / "api.sqlite3"),
                 "BACKGROUND_SIMULATION": False,
-                "FOGFLOW_WORKER_ADMIN_TOKEN": self.admin_token,
+                "OPENAQ_API_KEY": None,
+                "OPENAQ_LATITUDE": None,
+                "OPENAQ_LONGITUDE": None,
             }
         )
         self.client = self.app.test_client()
-        self.client.environ_base["HTTP_AUTHORIZATION"] = (
-            "Bearer " + self.admin_token
-        )
 
     def tearDown(self):
         self.temp_dir.cleanup()
@@ -466,33 +463,16 @@ class SimulationApiTests(unittest.TestCase):
             )
         )
 
-    def test_mode_switch_and_real_world_reads_require_operator_authentication(self):
-        unauthorized_switch = self.client.put(
-            "/api/mode",
-            headers={"Authorization": ""},
-            json={"mode": "real"},
-        )
-        self.assertEqual(unauthorized_switch.status_code, 401)
-        self.assertEqual(self.client.get("/api/mode").get_json()["mode"], "demo")
-
-        authorized_switch = self.client.put(
-            "/api/mode",
-            json={"mode": "real"},
-        )
-        self.assertEqual(authorized_switch.status_code, 200)
-
-        protected_reads = (
+    def test_mode_switch_and_real_world_reads_need_no_operator_authentication(self):
+        switched = self.client.put("/api/mode", json={"mode": "real"})
+        self.assertEqual(switched.status_code, 200)
+        dashboard_reads = (
             "/api/real/sensors/measurements",
             "/api/real/nodes",
             "/api/real/network/links",
-            "/api/real/network/interfaces",
         )
-        for path in protected_reads:
+        for path in dashboard_reads:
             with self.subTest(path=path):
-                unauthorized = self.client.get(
-                    path, headers={"Authorization": ""}
-                )
-                self.assertEqual(unauthorized.status_code, 401)
                 self.assertEqual(self.client.get(path).status_code, 200)
 
     def test_real_mode_blocks_demo_data_and_switching_back_preserves_it(self):

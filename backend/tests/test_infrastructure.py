@@ -324,7 +324,12 @@ class RealInfrastructureTests(unittest.TestCase):
             patch(
                 "infrastructure.psutil.net_io_counters",
                 return_value={
-                    "Ethernet": SimpleNamespace(bytes_recv=1_000, bytes_sent=2_000)
+                    "Ethernet": SimpleNamespace(
+                        bytes_recv=1_000,
+                        bytes_sent=2_000,
+                        packets_recv=10,
+                        packets_sent=20,
+                    )
                 },
             ),
         ):
@@ -351,6 +356,8 @@ class RealInfrastructureTests(unittest.TestCase):
         interface = self.database.list_real_network_interfaces(node["node_id"])[0]
         self.assertEqual(interface["bytes_received"], 1_000)
         self.assertEqual(interface["bytes_sent"], 2_000)
+        self.assertEqual(interface["packets_received"], 10)
+        self.assertEqual(interface["packets_sent"], 20)
         self.assertEqual(interface["provenance"], "windows_psutil")
 
         time.sleep(0.01)
@@ -372,7 +379,12 @@ class RealInfrastructureTests(unittest.TestCase):
             patch(
                 "infrastructure.psutil.net_io_counters",
                 return_value={
-                    "Ethernet": SimpleNamespace(bytes_recv=2_000, bytes_sent=3_000)
+                    "Ethernet": SimpleNamespace(
+                        bytes_recv=2_000,
+                        bytes_sent=3_000,
+                        packets_recv=20,
+                        packets_sent=30,
+                    )
                 },
             ),
         ):
@@ -573,13 +585,9 @@ class RealInfrastructureApiTests(unittest.TestCase):
                 "OPENAQ_LONGITUDE": None,
                 "MQTT_HOST": None,
                 "PROMETHEUS_URL": "http://prometheus.test",
-                "FOGFLOW_WORKER_ADMIN_TOKEN": "test-admin-token-0123456789abcdef",
             }
         )
         self.client = self.app.test_client()
-        self.client.environ_base["HTTP_AUTHORIZATION"] = (
-            "Bearer test-admin-token-0123456789abcdef"
-        )
         self.app.extensions["fogflow_infrastructure"].prometheus.query = Mock(
             return_value=[]
         )
@@ -601,11 +609,6 @@ class RealInfrastructureApiTests(unittest.TestCase):
         )
 
         self.client.put("/api/mode", json={"mode": OperatingMode.REAL.value})
-        unauthorized = self.client.post(
-            "/api/real/nodes/local",
-            headers={"Authorization": ""},
-        )
-        self.assertEqual(unauthorized.status_code, 401)
         registered = self.client.post("/api/real/nodes/local")
         self.assertEqual(registered.status_code, 201)
         body = registered.get_json()
@@ -624,7 +627,7 @@ class RealInfrastructureApiTests(unittest.TestCase):
         self.assertEqual(status["integrations"]["prometheus"], "configured")
         self.assertEqual(status["integrations"]["windows_exporter"], "not_configured")
 
-    def test_local_monitoring_auto_registers_without_token_only_on_loopback(self):
+    def test_local_monitoring_auto_registers_without_operator_authentication(self):
         infrastructure = self.app.extensions["fogflow_infrastructure"]
         infrastructure.local_psutil_provider = WindowsPsutilMetricsProvider(
             self.app.extensions["fogflow_database"], disk_path="C:\\"
@@ -650,7 +653,10 @@ class RealInfrastructureApiTests(unittest.TestCase):
                 "infrastructure.psutil.net_io_counters",
                 return_value={
                     "Ethernet": SimpleNamespace(
-                        bytes_recv=1_000, bytes_sent=2_000
+                        bytes_recv=1_000,
+                        bytes_sent=2_000,
+                        packets_recv=10,
+                        packets_sent=20,
                     )
                 },
             ),
@@ -658,7 +664,6 @@ class RealInfrastructureApiTests(unittest.TestCase):
             response = self.client.post(
                 "/api/real/nodes/local/monitor",
                 headers={
-                    "Authorization": "",
                     "Origin": "http://127.0.0.1:5173",
                 },
             )
@@ -676,32 +681,26 @@ class RealInfrastructureApiTests(unittest.TestCase):
 
         remote_request = self.client.post(
             "/api/real/nodes/local/monitor",
-            headers={"Authorization": ""},
             environ_overrides={"REMOTE_ADDR": "192.0.2.10"},
         )
-        self.assertEqual(remote_request.status_code, 403)
+        self.assertEqual(remote_request.status_code, 200)
         bad_origin = self.client.post(
             "/api/real/nodes/local/monitor",
-            headers={
-                "Authorization": "",
-                "Origin": "https://attacker.example",
-            },
+            headers={"Origin": "https://attacker.example"},
         )
-        self.assertEqual(bad_origin.status_code, 403)
+        self.assertEqual(bad_origin.status_code, 200)
         self.assertEqual(
             self.client.get(
                 "/api/real/nodes",
-                headers={"Authorization": ""},
             ).status_code,
-            401,
+            200,
         )
         self.assertEqual(
             self.client.put(
                 "/api/mode",
                 json={"mode": OperatingMode.DEMO.value},
-                headers={"Authorization": ""},
             ).status_code,
-            401,
+            200,
         )
 
     def test_local_monitoring_cannot_write_real_data_in_demo_mode(self):
@@ -711,7 +710,6 @@ class RealInfrastructureApiTests(unittest.TestCase):
         )
         response = self.client.post(
             "/api/real/nodes/local/monitor",
-            headers={"Authorization": ""},
         )
         self.assertEqual(response.status_code, 409)
         self.assertEqual(
@@ -722,28 +720,15 @@ class RealInfrastructureApiTests(unittest.TestCase):
     def test_real_node_registry_and_refresh_are_mode_gated(self):
         self.assertEqual(self.client.get("/api/real/nodes").status_code, 409)
         self.client.put("/api/mode", json={"mode": OperatingMode.REAL.value})
-        unauthorized = self.client.post(
-            "/api/real/nodes",
-            json={
-                "node_id": "unauthorized",
-                "name": "Unauthorized",
-                "node_type": "physical",
-                "node_exporter_instance": "10.0.0.22:9100",
-            },
-            headers={"Authorization": ""},
-        )
-        self.assertEqual(unauthorized.status_code, 401)
-
         registered = self.client.post(
             "/api/real/nodes",
             json={
                 "node_id": "cloud-1",
                 "name": "Cloud VM",
-                "node_type": "cloud",
+                "node_type": "physical",
                 "node_exporter_instance": "10.0.0.21:9100",
             },
         )
-
         self.assertEqual(registered.status_code, 201)
         self.assertEqual(
             self.client.get("/api/real/nodes").get_json()["nodes"][0]["node_id"],
