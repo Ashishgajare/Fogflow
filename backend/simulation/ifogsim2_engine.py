@@ -615,6 +615,7 @@ def run_ifogsim2_experiment(
     processing_rate: float,
     simulation_timeout_seconds: int,
     ifogsim2_parameters: dict[str, Any] | None = None,
+    ifogsim2_topology: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     parameters = ifogsim2_parameters or {}
     mips_per_core = parameters.get("mips_per_core", mips_per_core)
@@ -625,13 +626,45 @@ def run_ifogsim2_experiment(
         "idle_watts_per_core", idle_watts_per_core
     )
     processing_rate = parameters.get("processing_rate", processing_rate)
-    devices, links, topology = build_topology(
-        nodes,
-        mips_per_core=mips_per_core,
-        busy_watts_per_core=busy_watts_per_core,
-        idle_watts_per_core=idle_watts_per_core,
-        processing_rate=processing_rate,
-    )
+    if ifogsim2_topology is None:
+        devices, links, topology = build_topology(
+            nodes,
+            mips_per_core=mips_per_core,
+            busy_watts_per_core=busy_watts_per_core,
+            idle_watts_per_core=idle_watts_per_core,
+            processing_rate=processing_rate,
+        )
+        topology_source = TOPOLOGY_SOURCE
+    else:
+        devices = copy.deepcopy(ifogsim2_topology["devices"])
+        links = copy.deepcopy(ifogsim2_topology["network_topology"])
+        root = next(
+            device for device in devices if device["device_type"] == "cloud"
+        )
+        edge_ids = sorted(
+            device["device_id"]
+            for device in devices
+            if device["device_type"] == "edge"
+        )
+        topology_source = "USER_CONFIGURED_IFOGSIM2_TOPOLOGY"
+        topology = {
+            "source": topology_source,
+            "topology_id": ifogsim2_topology["topology_id"],
+            "topology_name": ifogsim2_topology["name"],
+            "root_device_id": root["device_id"],
+            "root_label": root["device_name"],
+            "synthetic_root": False,
+            "rule": "Submitted user-configured iFogSim2 device and parent-child link snapshot.",
+            "link_rule": "Configured parent-child latency and bandwidth are passed to the pinned adapter.",
+            "gateway_rule": "Task gateways are assigned from the configured edge-device IDs.",
+            "gateway_device_ids": edge_ids or [root["device_id"]],
+            "devices": devices,
+            "network_topology": links,
+            "device_id_by_node": {
+                device["device_id"]: device["device_id"] for device in devices
+            },
+            "gateway_ids": edge_ids or [root["device_id"]],
+        }
     device_id_by_node = topology["device_id_by_node"]
     gateway_ids = topology["gateway_ids"]
     public_topology = {
@@ -787,6 +820,7 @@ def run_ifogsim2_experiment(
                 except IFogSim2ExecutionError as exc:
                     run_error = exc
                     java_duration_ms = exc.process_duration_ms
+                    simulation_status = "failed"
             elif expected_placements and run_error is not None:
                 simulation_status = "failed"
 
@@ -798,6 +832,7 @@ def run_ifogsim2_experiment(
                     if not expected_placements
                     else str(run_error) if run_error else None
                 ),
+                trust_adapter_cost_availability=ifogsim2_topology is not None,
             )
             if run_error is not None:
                 error = {
@@ -1020,9 +1055,10 @@ def run_ifogsim2_experiment(
     public_configuration = {
         **configuration,
         "engine": "ifogsim2",
+        "ifogsim2_revision": PINNED_IFOGSIM2_REVISION,
         "admission_model": ADMISSION_MODEL,
         "placement_source": PLACEMENT_SOURCE,
-        "topology_source": TOPOLOGY_SOURCE,
+        "topology_source": topology_source,
         "workload_calibration": (
             "SYNTHETIC_UNCALIBRATED_PROFILE"
             if tasks[0].get("synthetic_workload") is not None
@@ -1052,7 +1088,7 @@ def run_ifogsim2_experiment(
             "engine": "ifogsim2",
             "execution_type": "SIMULATED",
             "placement_source": PLACEMENT_SOURCE,
-            "topology_source": TOPOLOGY_SOURCE,
+            "topology_source": topology_source,
             "workload_calibration": WORKLOAD_CALIBRATION,
             "simulated_metrics_source": "IFOGSIM2_SIMULATION",
             "host_java_process_duration_source": "HOST_WALL_CLOCK",
@@ -1089,6 +1125,7 @@ def _normalized_metrics(
     *,
     processing_rate: float,
     skipped_reason: str | None,
+    trust_adapter_cost_availability: bool = False,
 ) -> tuple[dict[str, float | None], dict[str, dict[str, Any]]]:
     metric_names = (
         "average_loop_delay_ms",
@@ -1122,7 +1159,7 @@ def _normalized_metrics(
             status = "UNAVAILABLE"
             reason = skipped_reason or "No iFogSim2 simulation result is available."
             value = None
-        if name == "simulated_execution_cost":
+        if name == "simulated_execution_cost" and not trust_adapter_cost_availability:
             if processing_rate == 0:
                 status = "UNAVAILABLE"
                 reason = "No positive iFogSim2 processing cost rate is configured."

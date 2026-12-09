@@ -346,6 +346,221 @@ class IFogSim2VirtualFogIntegrationTests(unittest.TestCase):
             **overrides,
         }
 
+    def _ifog_topology(self):
+        cloud = {
+            "device_id": "ifog-cloud-root",
+            "device_name": "Custom Cloud",
+            "device_type": "cloud",
+            "cpu_cores": 8,
+            "ram_mb": 16384,
+            "storage_mb": 65536,
+            "mips_per_core": 1200,
+            "uplink_bandwidth": 500,
+            "downlink_bandwidth": 500,
+            "processing_rate": 0.002,
+            "power_model_parameters": {"busy_watts": 100, "idle_watts": 30},
+        }
+        edge = {
+            "device_id": "ifog-edge-1",
+            "device_name": "Custom Edge",
+            "device_type": "edge",
+            "cpu_cores": 4,
+            "ram_mb": 8192,
+            "storage_mb": 32768,
+            "mips_per_core": 900,
+            "uplink_bandwidth": 100,
+            "downlink_bandwidth": 100,
+            "processing_rate": 0.001,
+            "power_model_parameters": {"busy_watts": 60, "idle_watts": 20},
+        }
+        return {
+            "name": "Custom adapter topology",
+            "devices": [cloud, edge],
+            "network_topology": [
+                {
+                    "source_device_id": cloud["device_id"],
+                    "destination_device_id": edge["device_id"],
+                    "bandwidth": 80,
+                    "latency_ms": 14,
+                    "link_type": "parent_child",
+                }
+            ],
+            "layout": {
+                "nodes": {
+                    cloud["device_id"]: {"x": 120, "y": 40},
+                    edge["device_id"]: {"x": 240, "y": 220},
+                },
+                "viewport": {"x": 0, "y": 0, "zoom": 1},
+            },
+        }
+
+    def _save_ifog_topology(self):
+        response = self.client.post(
+            "/api/ifogsim2/topologies", json=self._ifog_topology()
+        )
+        self.assertEqual(response.status_code, 201, response.get_json())
+        return response.get_json()["topology"]
+
+    def test_ifogsim2_topology_save_load_and_validation_are_isolated(self):
+        saved = self._save_ifog_topology()
+        self.assertEqual(saved["engine"], "ifogsim2")
+        self.assertEqual(saved["topology"]["devices"][0]["device_type"], "cloud")
+        self.assertEqual(
+            saved["topology"]["network_topology"][0]["bandwidth"], 80
+        )
+        self.assertEqual(saved["layout"]["nodes"]["ifog-edge-1"]["x"], 240)
+        listed = self.client.get("/api/ifogsim2/topologies").get_json()
+        self.assertEqual(listed["topologies"][0]["topology_id"], saved["topology_id"])
+        loaded = self.client.get(
+            f"/api/ifogsim2/topologies/{saved['topology_id']}"
+        ).get_json()
+        self.assertEqual(loaded["topology"]["topology"], saved["topology"])
+        self.assertEqual(
+            {node["node_id"] for node in self.database.list_virtual_fog_nodes()},
+            {node["node_id"] for node in self.nodes},
+        )
+
+        invalid = self._ifog_topology()
+        invalid["network_topology"] = []
+        response = self.client.post("/api/ifogsim2/topologies", json=invalid)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("connected", response.get_json()["error"]["message"])
+
+        multiple_clouds = self._ifog_topology()
+        multiple_clouds["devices"][1]["device_type"] = "cloud"
+        response = self.client.post(
+            "/api/ifogsim2/topologies", json=multiple_clouds
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("exactly one cloud root", response.get_json()["error"]["message"])
+
+    def test_custom_ifogsim2_workspace_run_uses_saved_topology_and_isolated_history(self):
+        saved = self._save_ifog_topology()
+        python_response = self.client.post(
+            "/api/virtual-fog/experiments",
+            json={
+                "engine": "python",
+                "algorithms": ["least_loaded"],
+                "repetitions": 1,
+                "task_ids": [self.task["task_id"]],
+            },
+        )
+        self.assertEqual(python_response.status_code, 201, python_response.get_json())
+        runner = StubRunner()
+        self.lab.ifogsim2_runner = runner
+        response = self.client.post(
+            "/api/ifogsim2/experiments",
+            json={
+                "topology_id": saved["topology_id"],
+                "algorithms": ["least_loaded"],
+                "task_ids": [self.task["task_id"]],
+                "workload_mode": "openaq",
+                "repetitions": 1,
+                "random_seed": 123,
+                "concurrent_tasks": 1,
+                "simulation_timeout_seconds": 2000,
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.get_json())
+        experiment = response.get_json()["experiment"]
+        request = runner.requests[0]
+        self.assertEqual(request["devices"], saved["topology"]["devices"])
+        self.assertEqual(
+            request["network_topology"], saved["topology"]["network_topology"]
+        )
+        self.assertEqual(
+            experiment["topology"]["source"],
+            "USER_CONFIGURED_IFOGSIM2_TOPOLOGY",
+        )
+        self.assertEqual(
+            experiment["configuration"]["ifogsim2_revision"],
+            PINNED_IFOGSIM2_REVISION,
+        )
+        self.assertEqual(
+            experiment["configuration"]["ifogsim2_topology_id"],
+            saved["topology_id"],
+        )
+        history = self.client.get("/api/ifogsim2/experiments").get_json()
+        self.assertEqual(
+            [item["experiment_id"] for item in history["experiments"]],
+            [experiment["experiment_id"]],
+        )
+        self.assertNotEqual(
+            history["experiments"][0]["experiment_id"],
+            python_response.get_json()["experiment"]["experiment_id"],
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/api/ifogsim2/experiments/{experiment['experiment_id']}"
+            ).status_code,
+            200,
+        )
+
+    def test_workspace_java_failure_is_saved_without_python_fallback(self):
+        saved = self._save_ifog_topology()
+
+        class FailingRunner(StubRunner):
+            def run(self, request, expected_placements):
+                self.requests.append(request)
+                raise IFogSim2ExecutionError(
+                    "SIMULATION_FAILED", "Simulated Java process failure.", 502
+                )
+
+        self.lab.ifogsim2_runner = FailingRunner()
+        with patch.object(
+            self.lab,
+            "_execute_simulated_task",
+            side_effect=AssertionError("Java failures must not switch engines."),
+        ):
+            response = self.client.post(
+                "/api/ifogsim2/experiments",
+                json={
+                    "topology_id": saved["topology_id"],
+                    "algorithms": ["least_loaded"],
+                    "task_ids": [self.task["task_id"]],
+                    "workload_mode": "openaq",
+                    "random_seed": 1,
+                },
+            )
+        self.assertEqual(response.status_code, 201, response.get_json())
+        experiment = response.get_json()["experiment"]
+        self.assertEqual(experiment["engine"], "ifogsim2")
+        self.assertEqual(experiment["status"], "failed")
+        self.assertEqual(
+            experiment["results"]["runs"][0]["simulation_status"],
+            "failed",
+        )
+        self.assertEqual(
+            experiment["results"]["runs"][0]["errors"][0]["code"],
+            "SIMULATION_FAILED",
+        )
+
+    def test_ifogsim2_workspace_synthetic_input_is_not_persisted_as_observations(self):
+        saved = self._save_ifog_topology()
+        runner = StubRunner()
+        self.lab.ifogsim2_runner = runner
+        response = self.client.post(
+            "/api/ifogsim2/experiments",
+            json={
+                "topology_id": saved["topology_id"],
+                "algorithms": ["least_loaded"],
+                "workload_mode": "synthetic",
+                "task_count": 2,
+                "synthetic_profile": "balanced",
+                "repetitions": 1,
+                "random_seed": 456,
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.get_json())
+        experiment = response.get_json()["experiment"]
+        self.assertEqual(experiment["source_observations"], [])
+        self.assertEqual(experiment["configuration"]["workload_mode"], "SYNTHETIC")
+        self.assertEqual(len(experiment["configuration"]["workload_fingerprint"]), 64)
+        for task in runner.requests[0]["tasks"]:
+            self.assertEqual(task["input_type"], "synthetic")
+            self.assertNotIn("input_value", task)
+            self.assertNotIn("input_observation_id", task)
+
     def test_engine_field_defaults_to_python_and_rejects_invalid_values(self):
         response = self.client.post(
             "/api/virtual-fog/experiments",

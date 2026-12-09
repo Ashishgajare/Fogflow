@@ -22,6 +22,11 @@
   -webkit-font-smoothing: antialiased;
 }
 
+:root[data-theme='light'] {
+  background: #eef3f7;
+  color: #172033;
+}
+
 * {
   box-sizing: border-box;
 }

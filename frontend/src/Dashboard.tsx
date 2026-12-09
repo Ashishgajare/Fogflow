@@ -37,6 +37,16 @@ import AlgorithmComparison from './AlgorithmComparison'
 import BenchmarkPage from './BenchmarkPage'
 import RealWorldDashboard from './RealWorldDashboard'
 import VirtualFogLab from './VirtualFogLab'
+import PythonSimulatorWorkspace from './components/PythonSimulatorWorkspace'
+import IFogSim2Workspace from './components/IFogSim2Workspace'
+import RealWorldInfrastructure from './components/RealWorldInfrastructure'
+import ExperimentStudio, { type ExperimentStudioView } from './components/ExperimentStudio'
+import {
+  PageBreadcrumb,
+  ProductNavigation,
+  type NavigationGroupView,
+  type NavigationItemView,
+} from './components/SharedShell'
 import {
   CITY_SENSORS,
   getCityComputeNodes,
@@ -47,13 +57,15 @@ import './App.css'
 
 export type ConnectionState = 'checking' | 'connected' | 'disconnected'
 
-type WorkspacePage = 'overview' | 'comparison' | 'benchmarks' | 'settings' | 'virtual-fog'
+type WorkspacePage = 'overview' | 'comparison' | 'benchmarks' | 'settings' | 'virtual-fog' | 'ifogsim2' | 'experiment-studio'
 
 interface NavigationItem {
   icon: string
   label: string
   target?: string
   page?: Exclude<WorkspacePage, 'overview'>
+  engine?: 'python' | 'ifogsim2'
+  view?: ExperimentStudioView
 }
 
 const navigation: NavigationItem[] = [
@@ -132,6 +144,18 @@ function describeNodeCounts(nodes: NodeTelemetry[]): string {
   return `${fogCount} fog · ${cloudCount} cloud · ${nodes.length} total`
 }
 
+function activeLabelIsRealWorld(label: string): boolean {
+  return new Set([
+    'Live Overview',
+    'Environmental Sensors',
+    'Physical Workers',
+    'Network Monitoring',
+    'Real-World Scheduling',
+    'Infrastructure Topology',
+    'Monitoring History',
+  ]).has(label)
+}
+
 function Dashboard({
   connection,
   onConnectionChange,
@@ -144,6 +168,10 @@ function Dashboard({
   const [metrics, setMetrics] = useState<MetricsResponse | null>(null)
   const [mode, setMode] = useState<OperatingMode | null>(null)
   const [modeStatus, setModeStatus] = useState<ModeStatusResponse | null>(null)
+  const [theme, setTheme] = useState<'dark' | 'light'>(
+    () => (localStorage.getItem('fogflow-theme') === 'light' ? 'light' : 'dark'),
+  )
+  const [virtualFogEngine, setVirtualFogEngine] = useState<'python' | 'ifogsim2'>('python')
   const [realMeasurements, setRealMeasurements] = useState<RealMeasurement[]>([])
   const [realComputeNodes, setRealComputeNodes] = useState<RealComputeNode[]>([])
   const [loading, setLoading] = useState(true)
@@ -163,6 +191,7 @@ function Dashboard({
   const [workspacePage, setWorkspacePage] = useState<
     WorkspacePage
   >('overview')
+  const [experimentStudioView, setExperimentStudioView] = useState<ExperimentStudioView>('overview')
   const [activeNavigation, setActiveNavigation] = useState('Overview')
   const [comparisonBenchmarkId, setComparisonBenchmarkId] = useState<string | null>(
     null,
@@ -170,28 +199,113 @@ function Dashboard({
   const [scrollTarget, setScrollTarget] = useState('overview')
   const [scrollRequest, setScrollRequest] = useState(0)
   const busyRef = useRef(false)
-  const visibleNavigation: NavigationItem[] =
-    mode === 'real'
-      ? [
-          { icon: 'grid_view', label: 'Real-World Overview', target: 'real-overview' },
-          { icon: 'sensors', label: 'Environmental Sensors', target: 'real-sensors' },
-          { icon: 'hub', label: 'Infrastructure', target: 'real-infrastructure' },
-          { icon: 'schedule', label: 'Scheduling', target: 'real-scheduling' },
-          { icon: 'memory', label: 'Workers & Executions', target: 'real-workers' },
-          { icon: 'biotech', label: 'Virtual Fog Lab', page: 'virtual-fog' },
-        ]
-      : navigation
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    localStorage.setItem('fogflow-theme', theme)
+  }, [theme])
 
-  const navigate = (item: NavigationItem) => {
+  const navigate = (item: NavigationItem | NavigationItemView) => {
     setActiveNavigation(item.label)
+    if (item.engine) {
+      setVirtualFogEngine(item.engine)
+    }
     if (item.page) {
       setWorkspacePage(item.page)
+      if (item.page === 'experiment-studio' && item.view) {
+        setExperimentStudioView(item.view)
+      }
       return
     }
     setWorkspacePage('overview')
     setScrollTarget(item.target ?? 'overview')
     setScrollRequest((current) => current + 1)
   }
+
+  const simulationGroups: NavigationGroupView[] = [
+    {
+      label: 'Simulation Lab',
+      engine: 'python',
+      items: [
+        { icon: 'developer_board', label: 'Python Simulator', page: 'virtual-fog', engine: 'python' },
+      ],
+    },
+    {
+      label: 'iFogSim2 Simulator',
+      engine: 'ifogsim2',
+      items: [
+        { icon: 'memory', label: 'iFogSim2 Simulator', page: 'ifogsim2', engine: 'ifogsim2' },
+      ],
+    },
+    {
+      label: 'Experiment Studio',
+      items: [
+        { icon: 'dashboard', label: 'Experiment Overview', page: 'experiment-studio', view: 'overview' },
+        { icon: 'science', label: 'Experiments', page: 'experiment-studio', view: 'experiments' },
+        { icon: 'analytics', label: 'Results', page: 'experiment-studio', view: 'results' },
+        { icon: 'compare_arrows', label: 'Algorithm Comparisons', page: 'experiment-studio', view: 'comparisons' },
+        { icon: 'monitoring', label: 'Benchmarks', page: 'experiment-studio', view: 'benchmarks' },
+        { icon: 'history', label: 'History', page: 'experiment-studio', view: 'history' },
+        { icon: 'fact_check', label: 'Reproducibility & Reports', page: 'experiment-studio', view: 'reproducibility' },
+      ],
+    },
+  ]
+
+  const navigationGroups: NavigationGroupView[] = mode === 'real'
+    ? [
+        {
+          label: 'Real-World Infrastructure',
+          engine: 'real-world',
+          items: [
+            { icon: 'grid_view', label: 'Live Overview', target: 'real-overview' },
+            { icon: 'desktop_windows', label: 'Physical Workers', target: 'real-workers' },
+            { icon: 'lan', label: 'Network Monitoring', target: 'real-network' },
+            { icon: 'schedule', label: 'Real-World Scheduling', target: 'real-scheduling' },
+            { icon: 'hub', label: 'Infrastructure Topology', target: 'real-topology' },
+            { icon: 'history', label: 'Monitoring History', target: 'real-history' },
+            { icon: 'sensors', label: 'Environmental Sensors', target: 'real-sensors' },
+          ],
+        },
+        ...simulationGroups,
+        {
+          label: 'Configuration',
+          items: [
+            { icon: 'tune', label: 'Settings', page: 'settings' },
+          ],
+        },
+      ]
+    : [
+        {
+          label: 'Overview',
+          items: [
+            { icon: 'grid_view', label: 'Overview', target: 'overview' },
+            { icon: 'location_city', label: 'Smart City (Digital Twin)', target: 'digital-twin' },
+            { icon: 'hub', label: 'Nodes (Fog & Cloud)', target: 'nodes' },
+            { icon: 'queue', label: 'Tasks (Telemetry Queue)', target: 'tasks' },
+          ],
+        },
+        ...simulationGroups,
+        {
+          label: 'Configuration',
+          items: [
+            { icon: 'tune', label: 'Settings', page: 'settings' },
+          ],
+        },
+      ]
+
+  const breadcrumbSection =
+    activeLabelIsRealWorld(activeNavigation)
+      ? 'Real-World Infrastructure'
+      : workspacePage === 'ifogsim2'
+        ? 'iFogSim2 Simulator'
+        : workspacePage === 'virtual-fog'
+        ? 'Simulation Lab'
+        : workspacePage === 'experiment-studio'
+          ? 'Experiment Studio'
+        : workspacePage === 'benchmarks' || workspacePage === 'comparison'
+          ? 'Experiment Studio'
+          : 'Overview'
+
+  const breadcrumbPage = activeNavigation
 
   useEffect(() => {
     if (workspacePage !== 'overview') return
@@ -717,6 +831,15 @@ function Dashboard({
         </a>
         <div className="topbar-right">
           <span className="lab-tag"><Icon name="school" />IoTLab</span>
+          <button
+            type="button"
+            className="theme-toggle"
+            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+            title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+            onClick={() => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))}
+          >
+            <Icon name={theme === 'dark' ? 'light_mode' : 'dark_mode'} />
+          </button>
           <label className="mode-selector">
             <span className="section-label">Operating mode</span>
             <select
@@ -746,20 +869,12 @@ function Dashboard({
       <div className="dashboard-layout">
         <aside className="sidebar" aria-label="Main navigation">
           <div className="sidebar-content">
-            <p className="section-label">Telemetry Core</p>
-            <nav className="navigation">
-              {visibleNavigation.map((item) => (
-                <button
-                  type="button"
-                  className={`navigation-link${activeNavigation === item.label ? ' navigation-link--active' : ''}`}
-                  key={item.label}
-                  aria-current={activeNavigation === item.label ? 'page' : undefined}
-                  onClick={() => navigate(item)}
-                >
-                  <Icon name={item.icon} /><span>{item.label}</span>
-                </button>
-              ))}
-            </nav>
+            <p className="section-label">FogFlow Platform</p>
+            <ProductNavigation
+              groups={navigationGroups}
+              activeLabel={activeNavigation}
+              onNavigate={navigate}
+            />
           </div>
           <div className="sidebar-footer">
             <div className="cluster-card">
@@ -771,6 +886,7 @@ function Dashboard({
         </aside>
 
         <main className="main-content" id="overview">
+          <PageBreadcrumb section={breadcrumbSection} page={breadcrumbPage} />
           {mode === null ? (
             <div className="dashboard-content">
               <section className="workspace-heading">
@@ -782,8 +898,29 @@ function Dashboard({
               </section>
             </div>
           ) : workspacePage === 'virtual-fog' ? (
-            <VirtualFogLab />
-          ) : mode === 'real' ? (
+            virtualFogEngine === 'python'
+              ? <PythonSimulatorWorkspace />
+              : <VirtualFogLab key={virtualFogEngine} initialEngine={virtualFogEngine} />
+          ) : workspacePage === 'ifogsim2' ? (
+            <IFogSim2Workspace />
+          ) : workspacePage === 'experiment-studio' ? (
+            <ExperimentStudio
+              view={experimentStudioView}
+              onViewChange={(view, label) => {
+                setExperimentStudioView(view)
+                setActiveNavigation(view === 'overview' ? 'Experiment Overview' : label)
+              }}
+            />
+          ) : mode === 'real' && workspacePage !== 'settings' && activeNavigation !== 'Environmental Sensors' ? (
+            <RealWorldInfrastructure
+              activeView={activeNavigation}
+              onNavigate={setActiveNavigation}
+              status={modeStatus}
+              initialNodes={realComputeNodes}
+              onNodesChange={setRealComputeNodes}
+              onStatusChange={setModeStatus}
+            />
+          ) : mode === 'real' && workspacePage !== 'settings' ? (
             <RealWorldDashboard
               status={modeStatus}
               measurements={realMeasurements}

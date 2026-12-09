@@ -425,6 +425,15 @@ export interface VirtualFogExperiment {
     concurrent_tasks?: number
     random_seed?: number
     task_ids: string[]
+    simulation_timeout_seconds?: number
+    ifogsim2_topology_id?: string
+    ifogsim2_topology_snapshot?: IFogSim2TopologyConfig
+    topology_layout?: IFogSim2Topology['layout']
+    ifogsim2_revision?: string
+    adapter_revision?: string
+    placement_source?: string
+    synthetic_profile?: string
+    workload_fingerprint?: string
     requirements: Record<string, number>
     failure_probability: number
     recovery_probability: number
@@ -1054,6 +1063,252 @@ export function regenerateVirtualFogNodes(configuration: {
   })
 }
 
+export interface VirtualFogTopology {
+  topology_id: string
+  name: string
+  topology: {
+    nodes: VirtualFogNode[]
+    links: Array<{
+      source: string
+      target: string
+      bandwidth_mbps: number | null
+      latency_ms: number | null
+      link_type: string
+    }>
+  }
+  layout: {
+    nodes: Record<string, { x: number; y: number }>
+    viewport?: { x: number; y: number; zoom: number }
+  }
+  created_at: string
+  updated_at: string
+  source_mode: 'virtual'
+  engine: 'python'
+  provenance: 'SIMULATED'
+}
+
+export interface IFogSim2DeviceSpec {
+  device_id: string
+  device_name: string
+  device_type: 'cloud' | 'edge'
+  cpu_cores: number
+  ram_mb: number
+  storage_mb: number
+  mips_per_core: number
+  uplink_bandwidth: number
+  downlink_bandwidth: number
+  processing_rate: number
+  power_model_parameters: {
+    busy_watts: number
+    idle_watts: number
+  }
+}
+
+export interface IFogSim2LinkSpec {
+  source_device_id: string
+  destination_device_id: string
+  bandwidth: number
+  latency_ms: number
+  link_type: 'parent_child'
+}
+
+export interface IFogSim2TopologyConfig {
+  devices: IFogSim2DeviceSpec[]
+  network_topology: IFogSim2LinkSpec[]
+}
+
+export interface IFogSim2Topology {
+  topology_id: string
+  name: string
+  topology: IFogSim2TopologyConfig
+  layout: {
+    nodes: Record<string, { x: number; y: number }>
+    viewport?: { x: number; y: number; zoom: number }
+  }
+  created_at: string
+  updated_at: string
+  source_mode: 'virtual'
+  engine: 'ifogsim2'
+  provenance: 'SIMULATED'
+}
+
+export interface IFogSim2Status {
+  engine: 'ifogsim2'
+  status: 'ready' | 'unavailable'
+  revision: string | null
+  reason?: string
+  placement_source?: string
+}
+
+export function getVirtualFogTopologies(): Promise<{
+  source_mode: 'virtual'
+  engine: 'python'
+  provenance: 'SIMULATED'
+  topologies: VirtualFogTopology[]
+}> {
+  return request('/api/virtual-fog/topologies')
+}
+
+export function saveVirtualFogTopology(configuration: {
+  topology_id?: string
+  name: string
+  nodes: VirtualFogNode[]
+  links: VirtualFogTopology['topology']['links']
+  layout: VirtualFogTopology['layout']
+}): Promise<{
+  source_mode: 'virtual'
+  engine: 'python'
+  provenance: 'SIMULATED'
+  topology: VirtualFogTopology
+}> {
+  return request('/api/virtual-fog/topologies', {
+    method: 'POST',
+    body: JSON.stringify(configuration),
+  })
+}
+
+export function getVirtualFogTopology(
+  topologyId: string,
+): Promise<{
+  source_mode: 'virtual'
+  engine: 'python'
+  provenance: 'SIMULATED'
+  topology: VirtualFogTopology
+}> {
+  return request(`/api/virtual-fog/topologies/${encodeURIComponent(topologyId)}`)
+}
+
+export function applyVirtualFogTopology(
+  topologyId: string,
+): Promise<{
+  source_mode: 'virtual'
+  engine: 'python'
+  provenance: 'SIMULATED'
+  topology: VirtualFogTopology
+  nodes: VirtualFogNode[]
+}> {
+  return request(`/api/virtual-fog/topologies/${encodeURIComponent(topologyId)}/apply`, {
+    method: 'POST',
+  })
+}
+
+export function deleteVirtualFogTopology(
+  topologyId: string,
+): Promise<{
+  source_mode: 'virtual'
+  engine: 'python'
+  deleted_count: number
+}> {
+  return request(`/api/virtual-fog/topologies/${encodeURIComponent(topologyId)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function previewSyntheticVirtualFogWorkload(configuration: {
+  count: number
+  profile: 'balanced' | 'traffic_monitoring' | 'healthcare_monitoring' | 'industrial_iot'
+  random_seed: number
+  requirements: Record<string, number>
+}): Promise<{
+  source_mode: 'virtual'
+  provenance: 'SYNTHETIC'
+  profile: string
+  random_seed: number
+  requirements: Record<string, number>
+  workload_fingerprint: string
+  tasks: VirtualFogTask[]
+}> {
+  return request('/api/virtual-fog/workloads/synthetic/preview', {
+    method: 'POST',
+    body: JSON.stringify(configuration),
+  })
+}
+
+export function getIFogSim2Status(
+  signal?: AbortSignal,
+): Promise<IFogSim2Status> {
+  return request('/api/ifogsim2/status', { signal })
+}
+
+export function getIFogSim2Topologies(
+  signal?: AbortSignal,
+): Promise<{ engine: 'ifogsim2'; topologies: IFogSim2Topology[] }> {
+  return request('/api/ifogsim2/topologies', { signal })
+}
+
+export function saveIFogSim2Topology(configuration: {
+  topology_id?: string
+  name: string
+  devices: IFogSim2DeviceSpec[]
+  network_topology: IFogSim2LinkSpec[]
+  layout: IFogSim2Topology['layout']
+}): Promise<{ engine: 'ifogsim2'; topology: IFogSim2Topology }> {
+  return request('/api/ifogsim2/topologies', {
+    method: 'POST',
+    body: JSON.stringify(configuration),
+  })
+}
+
+export function getIFogSim2Topology(
+  topologyId: string,
+  signal?: AbortSignal,
+): Promise<{ engine: 'ifogsim2'; topology: IFogSim2Topology }> {
+  return request(`/api/ifogsim2/topologies/${encodeURIComponent(topologyId)}`, {
+    signal,
+  })
+}
+
+export function deleteIFogSim2Topology(topologyId: string): Promise<{
+  engine: 'ifogsim2'
+  deleted_count: number
+}> {
+  return request(`/api/ifogsim2/topologies/${encodeURIComponent(topologyId)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function getIFogSim2Tasks(
+  signal?: AbortSignal,
+): Promise<{ engine: 'ifogsim2'; tasks: VirtualFogTask[] }> {
+  return request('/api/ifogsim2/tasks?limit=500', { signal })
+}
+
+export function runIFogSim2Experiment(configuration: {
+  topology_id: string
+  algorithms: Algorithm[]
+  repetitions: number
+  random_seed: number
+  concurrent_tasks: number
+  simulation_timeout_seconds: number
+  requirements: Record<string, number>
+  workload_mode: 'openaq' | 'synthetic'
+  task_ids?: string[]
+  task_count?: number
+  synthetic_profile?: 'balanced' | 'traffic_monitoring' | 'healthcare_monitoring' | 'industrial_iot'
+}): Promise<{ engine: 'ifogsim2'; experiment: VirtualFogExperiment }> {
+  return request('/api/ifogsim2/experiments', {
+    method: 'POST',
+    body: JSON.stringify(configuration),
+  })
+}
+
+export function getIFogSim2Experiments(
+  signal?: AbortSignal,
+  limit = 100,
+  offset = 0,
+): Promise<{ engine: 'ifogsim2'; experiments: VirtualFogExperiment[] }> {
+  return request(`/api/ifogsim2/experiments?limit=${limit}&offset=${offset}`, { signal })
+}
+
+export function getIFogSim2Experiment(
+  experimentId: string,
+  signal?: AbortSignal,
+): Promise<{ engine: 'ifogsim2'; experiment: VirtualFogExperiment }> {
+  return request(`/api/ifogsim2/experiments/${encodeURIComponent(experimentId)}`, {
+    signal,
+  })
+}
+
 export function getVirtualFogObservations(
   limit = 500,
   offset = 0,
@@ -1123,6 +1378,11 @@ export function runVirtualFogExperiment(configuration: {
   concurrent_tasks?: number
   scheduling_mode?: 'manual' | 'adaptive'
   adaptive_objective?: AdaptiveObjective
+  fault_injections?: Array<{
+    before_task_id: string
+    node_id: string
+    available: boolean
+  }>
 }): Promise<{ source_mode: 'virtual'; experiment: VirtualFogExperiment }> {
   return request('/api/virtual-fog/experiments', {
     method: 'POST',
@@ -1132,8 +1392,10 @@ export function runVirtualFogExperiment(configuration: {
 
 export function getVirtualFogExperiments(
   signal?: AbortSignal,
+  limit = 100,
+  offset = 0,
 ): Promise<{ source_mode: 'virtual'; provenance: 'SIMULATED'; experiments: VirtualFogExperiment[] }> {
-  return request('/api/virtual-fog/experiments?limit=100', { signal })
+  return request(`/api/virtual-fog/experiments?limit=${limit}&offset=${offset}`, { signal })
 }
 
 export function getVirtualFogExperiment(
@@ -1189,8 +1451,10 @@ export function startVirtualFogBenchmark(configuration: {
 
 export function getVirtualFogBenchmarks(
   signal?: AbortSignal,
+  limit = 100,
+  offset = 0,
 ): Promise<{ source_mode: 'virtual'; benchmarks: VirtualFogBenchmark[] }> {
-  return request('/api/virtual-fog/benchmarks?limit=100', { signal })
+  return request(`/api/virtual-fog/benchmarks?limit=${limit}&offset=${offset}`, { signal })
 }
 
 export function getVirtualFogBenchmark(

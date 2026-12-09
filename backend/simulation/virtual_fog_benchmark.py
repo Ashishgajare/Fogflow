@@ -1012,6 +1012,60 @@ class VirtualFogBenchmarkManager:
                     seen_observations.add(measurement_id)
         return configuration, nodes, tasks, observations
 
+    def preview_synthetic_workload(
+        self,
+        *,
+        count: Any,
+        profile: Any,
+        random_seed: Any,
+        requirements: Any = None,
+    ) -> dict[str, Any]:
+        if (
+            isinstance(count, bool)
+            or not isinstance(count, int)
+            or not 1 <= count <= 500
+        ):
+            raise ProviderError(
+                "virtual_fog_benchmark",
+                "Synthetic workload count must be an integer from 1 to 500.",
+                400,
+            )
+        if (
+            not isinstance(profile, str)
+            or profile not in _SYNTHETIC_PROFILES
+        ):
+            raise ProviderError(
+                "virtual_fog_benchmark",
+                "synthetic_profile must be balanced, traffic_monitoring, healthcare_monitoring, or industrial_iot.",
+                400,
+            )
+        if (
+            isinstance(random_seed, bool)
+            or not isinstance(random_seed, int)
+            or not 0 <= random_seed <= 2**32 - 1
+        ):
+            raise ProviderError(
+                "virtual_fog_benchmark",
+                "random_seed must be an integer from 0 to 4294967295.",
+                400,
+            )
+        normalized_requirements = _validate_requirements(requirements or {})
+        tasks = _synthetic_tasks(
+            count,
+            profile=profile,
+            seed=random_seed,
+            requirements=normalized_requirements,
+        )
+        return {
+            "source_mode": "virtual",
+            "provenance": "SYNTHETIC",
+            "profile": profile,
+            "random_seed": random_seed,
+            "requirements": normalized_requirements,
+            "workload_fingerprint": _fingerprint(tasks),
+            "tasks": tasks,
+        }
+
     def _run(
         self,
         benchmark_id: str,

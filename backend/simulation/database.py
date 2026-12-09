@@ -512,6 +512,48 @@ class SimulationDatabase:
                     "ON virtual_fog_benchmarks(created_at DESC, benchmark_id DESC)",
                 ),
             ),
+            (
+                9,
+                "python-simulator-topology-snapshots",
+                (
+                    """
+                    CREATE TABLE IF NOT EXISTS virtual_fog_topologies (
+                        topology_id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL UNIQUE,
+                        topology_json TEXT NOT NULL,
+                        layout_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        source_mode TEXT NOT NULL CHECK (source_mode = 'virtual'),
+                        engine TEXT NOT NULL CHECK (engine = 'python'),
+                        provenance TEXT NOT NULL CHECK (provenance = 'SIMULATED')
+                    )
+                    """,
+                    "CREATE INDEX IF NOT EXISTS virtual_fog_topologies_updated "
+                    "ON virtual_fog_topologies(updated_at DESC, topology_id DESC)",
+                ),
+            ),
+            (
+                10,
+                "ifogsim2-simulator-topology-snapshots",
+                (
+                    """
+                    CREATE TABLE IF NOT EXISTS ifogsim2_topologies (
+                        topology_id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL UNIQUE,
+                        topology_json TEXT NOT NULL,
+                        layout_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        source_mode TEXT NOT NULL CHECK (source_mode = 'virtual'),
+                        engine TEXT NOT NULL CHECK (engine = 'ifogsim2'),
+                        provenance TEXT NOT NULL CHECK (provenance = 'SIMULATED')
+                    )
+                    """,
+                    "CREATE INDEX IF NOT EXISTS ifogsim2_topologies_updated "
+                    "ON ifogsim2_topologies(updated_at DESC, topology_id DESC)",
+                ),
+            ),
         )
         applied = {
             int(row["version"])
@@ -650,6 +692,192 @@ class SimulationDatabase:
         with self.connection() as connection:
             cursor = connection.execute("DELETE FROM virtual_fog_nodes")
         return cursor.rowcount
+
+    def save_virtual_fog_topology(
+        self,
+        topology_id: str,
+        name: str,
+        topology: dict[str, Any],
+        layout: dict[str, Any],
+        created_at: str,
+        updated_at: str,
+    ) -> dict[str, Any]:
+        with self.connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO virtual_fog_topologies
+                    (topology_id, name, topology_json, layout_json,
+                     created_at, updated_at, source_mode, engine, provenance)
+                VALUES (?, ?, ?, ?, ?, ?, 'virtual', 'python', 'SIMULATED')
+                ON CONFLICT(topology_id) DO UPDATE SET
+                    name = excluded.name,
+                    topology_json = excluded.topology_json,
+                    layout_json = excluded.layout_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    topology_id,
+                    name,
+                    json.dumps(topology, allow_nan=False),
+                    json.dumps(layout, allow_nan=False),
+                    created_at,
+                    updated_at,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM virtual_fog_topologies WHERE topology_id = ?",
+                (topology_id,),
+            ).fetchone()
+        return self._decode_virtual_fog_topology(dict(row))
+
+    def list_virtual_fog_topologies(self) -> list[dict[str, Any]]:
+        with self.connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM virtual_fog_topologies
+                ORDER BY updated_at DESC, topology_id DESC
+                """
+            ).fetchall()
+        return [
+            self._decode_virtual_fog_topology(dict(row))
+            for row in rows
+        ]
+
+    def get_virtual_fog_topology(
+        self, topology_id: str
+    ) -> dict[str, Any] | None:
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM virtual_fog_topologies WHERE topology_id = ?",
+                (topology_id,),
+            ).fetchone()
+        return (
+            self._decode_virtual_fog_topology(dict(row))
+            if row is not None
+            else None
+        )
+
+    def delete_virtual_fog_topology(self, topology_id: str) -> bool:
+        with self.connection() as connection:
+            cursor = connection.execute(
+                "DELETE FROM virtual_fog_topologies WHERE topology_id = ?",
+                (topology_id,),
+            )
+        return cursor.rowcount == 1
+
+    def save_ifogsim2_topology(
+        self,
+        topology_id: str,
+        name: str,
+        topology: dict[str, Any],
+        layout: dict[str, Any],
+        created_at: str,
+        updated_at: str,
+    ) -> dict[str, Any]:
+        with self.connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO ifogsim2_topologies
+                    (topology_id, name, topology_json, layout_json,
+                     created_at, updated_at, source_mode, engine, provenance)
+                VALUES (?, ?, ?, ?, ?, ?, 'virtual', 'ifogsim2', 'SIMULATED')
+                ON CONFLICT(topology_id) DO UPDATE SET
+                    name = excluded.name,
+                    topology_json = excluded.topology_json,
+                    layout_json = excluded.layout_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    topology_id,
+                    name,
+                    json.dumps(topology, allow_nan=False),
+                    json.dumps(layout, allow_nan=False),
+                    created_at,
+                    updated_at,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM ifogsim2_topologies WHERE topology_id = ?",
+                (topology_id,),
+            ).fetchone()
+        return self._decode_ifogsim2_topology(dict(row))
+
+    def list_ifogsim2_topologies(self) -> list[dict[str, Any]]:
+        with self.connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM ifogsim2_topologies
+                ORDER BY updated_at DESC, topology_id DESC
+                """
+            ).fetchall()
+        return [self._decode_ifogsim2_topology(dict(row)) for row in rows]
+
+    def get_ifogsim2_topology(self, topology_id: str) -> dict[str, Any] | None:
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM ifogsim2_topologies WHERE topology_id = ?",
+                (topology_id,),
+            ).fetchone()
+        return (
+            self._decode_ifogsim2_topology(dict(row))
+            if row is not None
+            else None
+        )
+
+    def delete_ifogsim2_topology(self, topology_id: str) -> bool:
+        with self.connection() as connection:
+            cursor = connection.execute(
+                "DELETE FROM ifogsim2_topologies WHERE topology_id = ?",
+                (topology_id,),
+            )
+        return cursor.rowcount == 1
+
+    @staticmethod
+    def _decode_ifogsim2_topology(topology: dict[str, Any]) -> dict[str, Any]:
+        topology["topology"] = json.loads(topology.pop("topology_json"))
+        topology["layout"] = json.loads(topology.pop("layout_json"))
+        return topology
+
+    def apply_virtual_fog_topology_nodes(
+        self, nodes: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        with self.connection() as connection:
+            for node in nodes:
+                connection.execute(
+                    """
+                    INSERT INTO virtual_fog_nodes
+                        (node_id, name, hardware_profile, config_json,
+                         created_at, source_mode, experiment_type, provenance)
+                    VALUES (?, ?, ?, ?, ?, 'virtual',
+                            'REAL_SENSOR_SIMULATED_INFRASTRUCTURE', 'SIMULATED')
+                    ON CONFLICT(node_id) DO UPDATE SET
+                        name = excluded.name,
+                        hardware_profile = excluded.hardware_profile,
+                        config_json = excluded.config_json
+                    """,
+                    (
+                        node["node_id"],
+                        node["name"],
+                        node["hardware_profile"],
+                        json.dumps(node["config"], allow_nan=False),
+                        node["created_at"],
+                    ),
+                )
+        return self.list_virtual_fog_nodes()
+
+    @staticmethod
+    def _decode_virtual_fog_topology(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "topology_id": row["topology_id"],
+            "name": row["name"],
+            "topology": json.loads(row["topology_json"]),
+            "layout": json.loads(row["layout_json"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "source_mode": row["source_mode"],
+            "engine": row["engine"],
+            "provenance": row["provenance"],
+        }
 
     def create_virtual_fog_task(
         self, task: dict[str, Any]
@@ -911,6 +1139,20 @@ class SimulationDatabase:
             rows = connection.execute(
                 """
                 SELECT * FROM virtual_fog_experiments
+                ORDER BY created_at DESC, experiment_id DESC LIMIT ? OFFSET ?
+                """,
+                (limit, offset),
+            ).fetchall()
+        return [self._decode_virtual_fog_experiment(dict(row)) for row in rows]
+
+    def list_ifogsim2_experiments(
+        self, *, limit: int = 100, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        with self.connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM virtual_fog_experiments
+                WHERE json_extract(config_json, '$.engine') = 'ifogsim2'
                 ORDER BY created_at DESC, experiment_id DESC LIMIT ? OFFSET ?
                 """,
                 (limit, offset),

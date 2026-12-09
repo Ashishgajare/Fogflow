@@ -1,7 +1,9 @@
 import csv
 import io
 import json
+import math
 import sqlite3
+import uuid
 from datetime import datetime, timezone
 from typing import Any
 
@@ -16,8 +18,13 @@ from simulation.benchmark_reporting import (
     real_benchmark_csv,
 )
 from simulation.engine import SimulationEngine, SimulationError, _number
+from simulation.ifogsim2_engine import (
+    IFogSim2ExecutionError,
+    PINNED_IFOGSIM2_REVISION,
+)
 from simulation.models import WORKLOAD_NAMES
 from simulation.scheduler import ALGORITHMS, ALGORITHM_LABELS, SchedulingError
+from simulation.ifogsim2_workspace import scheduler_nodes, validate_topology
 from simulation.virtual_fog_benchmark import VirtualFogBenchmarkManager
 from simulation.virtual_fog_lab import VirtualFogLab
 
@@ -96,6 +103,277 @@ def _virtual_fog_benchmarks() -> VirtualFogBenchmarkManager:
     return current_app.extensions["fogflow_virtual_fog_benchmarks"]
 
 
+@api.get("/ifogsim2/status")
+def get_ifogsim2_status():
+    runner = current_app.extensions.get("fogflow_ifogsim2_runner")
+    if runner is None:
+        return jsonify(
+            engine="ifogsim2",
+            status="unavailable",
+            revision=None,
+            reason="The iFogSim2 execution service is not configured.",
+        )
+    try:
+        runner.verify_ready()
+    except IFogSim2ExecutionError as exc:
+        return jsonify(
+            engine="ifogsim2",
+            status="unavailable",
+            revision=None,
+            reason=str(exc),
+        )
+    return jsonify(
+        engine="ifogsim2",
+        status="ready",
+        revision=PINNED_IFOGSIM2_REVISION,
+        placement_source="FOGFLOW_PYTHON_SCHEDULER",
+    )
+
+
+@api.get("/ifogsim2/topologies")
+def list_ifogsim2_topologies():
+    database = current_app.extensions["fogflow_database"]
+    return jsonify(
+        engine="ifogsim2",
+        provenance="SIMULATED",
+        topologies=database.list_ifogsim2_topologies(),
+    )
+
+
+@api.post("/ifogsim2/topologies")
+def save_ifogsim2_topology():
+    body = _json_object()
+    allowed = {"topology_id", "name", "devices", "network_topology", "layout"}
+    if set(body) - allowed or not {"name", "devices", "network_topology", "layout"} <= set(body):
+        raise SimulationError("Provide name, devices, network_topology, and layout only.")
+    name = body["name"]
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
+        raise SimulationError("Topology name must contain 1 to 120 characters.")
+    try:
+        topology = validate_topology(
+            {
+                "devices": body["devices"],
+                "network_topology": body["network_topology"],
+            }
+        )
+        layout = _validate_ifogsim2_layout(body["layout"], topology["devices"])
+    except (TypeError, ValueError) as exc:
+        raise SimulationError(str(exc)) from exc
+
+    database = current_app.extensions["fogflow_database"]
+    topology_id = body.get("topology_id")
+    if topology_id is not None and (
+        not isinstance(topology_id, str)
+        or not topology_id.strip()
+        or len(topology_id) > 160
+    ):
+        raise SimulationError("topology_id must be a non-empty string.")
+    topology_id = topology_id or f"IFOG-TOP-{uuid.uuid4()}"
+    existing = database.get_ifogsim2_topology(topology_id)
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        record = database.save_ifogsim2_topology(
+            topology_id,
+            name.strip(),
+            topology,
+            layout,
+            existing["created_at"] if existing is not None else now,
+            now,
+        )
+    except sqlite3.IntegrityError as exc:
+        raise SimulationError(
+            "Topology could not be saved because its name is already in use.",
+            409,
+        ) from exc
+    return jsonify(engine="ifogsim2", provenance="SIMULATED", topology=record), 201
+
+
+@api.get("/ifogsim2/topologies/<topology_id>")
+def get_ifogsim2_topology(topology_id: str):
+    topology = current_app.extensions["fogflow_database"].get_ifogsim2_topology(
+        topology_id
+    )
+    if topology is None:
+        raise SimulationError("iFogSim2 topology not found.", 404)
+    return jsonify(engine="ifogsim2", provenance="SIMULATED", topology=topology)
+
+
+@api.delete("/ifogsim2/topologies/<topology_id>")
+def delete_ifogsim2_topology(topology_id: str):
+    if not current_app.extensions["fogflow_database"].delete_ifogsim2_topology(
+        topology_id
+    ):
+        raise SimulationError("iFogSim2 topology not found.", 404)
+    return jsonify(engine="ifogsim2", deleted_count=1)
+
+
+@api.get("/ifogsim2/tasks")
+def list_ifogsim2_tasks():
+    limit, offset = _pagination_args()
+    result = _virtual_fog_lab().list_tasks(limit, offset)
+    return jsonify(engine="ifogsim2", **result)
+
+
+@api.post("/ifogsim2/experiments")
+def run_ifogsim2_workspace_experiment():
+    body = _json_object()
+    allowed = {
+        "topology_id",
+        "algorithms",
+        "repetitions",
+        "random_seed",
+        "concurrent_tasks",
+        "simulation_timeout_seconds",
+        "requirements",
+        "workload_mode",
+        "task_ids",
+        "task_count",
+        "synthetic_profile",
+    }
+    if set(body) - allowed:
+        raise SimulationError("Experiment contains unsupported iFogSim2 configuration fields.")
+    topology_id = body.get("topology_id")
+    if not isinstance(topology_id, str) or not topology_id:
+        raise SimulationError("Select a saved iFogSim2 topology.")
+    database = current_app.extensions["fogflow_database"]
+    saved_topology = database.get_ifogsim2_topology(topology_id)
+    if saved_topology is None:
+        raise SimulationError("iFogSim2 topology not found.", 404)
+
+    algorithms = body.get("algorithms")
+    if (
+        not isinstance(algorithms, list)
+        or not algorithms
+        or any(
+            not isinstance(algorithm, str) or algorithm not in ALGORITHMS
+            for algorithm in algorithms
+        )
+        or len(algorithms) != len(set(algorithms))
+    ):
+        raise SimulationError("Select one or more of FogFlow's eight scheduling algorithms.")
+    repetitions = _ifog_integer(body.get("repetitions", 1), "repetitions", 1, 10)
+    random_seed = _ifog_integer(body.get("random_seed", 20261209), "random_seed", 0, 4_294_967_295)
+    concurrent_tasks = _ifog_integer(body.get("concurrent_tasks", 1), "concurrent_tasks", 1, 20)
+    simulation_timeout = _ifog_integer(
+        body.get(
+            "simulation_timeout_seconds",
+            current_app.extensions["fogflow_ifogsim2_runner"].simulation_timeout_seconds,
+        ),
+        "simulation_timeout_seconds",
+        1,
+        1_000_000,
+    )
+    requirements = body.get("requirements", {})
+    if not isinstance(requirements, dict) or set(requirements) - {
+        "cpu_cores",
+        "memory_mb",
+        "storage_mb",
+        "network_payload_mb",
+    }:
+        raise SimulationError(
+            "Supported task overrides are cpu_cores, memory_mb, storage_mb, and network_payload_mb."
+        )
+    normalized_requirements = {
+        key: _number(value, key) for key, value in requirements.items()
+    }
+    if normalized_requirements.get("cpu_cores", 0) > 1:
+        raise SimulationError("The adapter supports at most one CPU core per task.")
+    workload_mode = body.get("workload_mode", "openaq")
+    preview = None
+    if workload_mode == "openaq":
+        task_ids = body.get("task_ids")
+        if (
+            not isinstance(task_ids, list)
+            or not 1 <= len(task_ids) <= 100
+            or any(not isinstance(task_id, str) or not task_id for task_id in task_ids)
+            or len(task_ids) != len(set(task_ids))
+        ):
+            raise SimulationError("OpenAQ experiments require 1 to 100 unique saved task IDs.")
+        tasks = database.get_virtual_fog_tasks(task_ids)
+        if len(tasks) != len(task_ids):
+            raise SimulationError("One or more selected OpenAQ tasks were not found.", 404)
+    elif workload_mode == "synthetic":
+        if "task_ids" in body:
+            raise SimulationError("Synthetic experiments must not include saved task IDs.")
+        preview = _virtual_fog_benchmarks().preview_synthetic_workload(
+            count=_ifog_integer(body.get("task_count"), "task_count", 1, 100),
+            profile=body.get("synthetic_profile", "balanced"),
+            random_seed=random_seed,
+            requirements=normalized_requirements,
+        )
+        tasks = preview["tasks"]
+        task_ids = [task["task_id"] for task in tasks]
+    else:
+        raise SimulationError("workload_mode must be openaq or synthetic.")
+
+    topology_config = saved_topology["topology"]
+    scheduler_device_nodes = scheduler_nodes(topology_config)
+    scheduler_requirements = (
+        normalized_requirements if workload_mode == "openaq" else {}
+    )
+    try:
+        experiment = _virtual_fog_lab().run_experiment(
+            task_ids=task_ids,
+            algorithms=algorithms,
+            repetitions=repetitions,
+            requirements=scheduler_requirements,
+            selected_node_ids=[
+                device["device_id"] for device in topology_config["devices"]
+            ],
+            random_seed=random_seed,
+            processing_repetitions=1,
+            concurrent_tasks=concurrent_tasks,
+            engine="ifogsim2",
+            scheduling_mode="manual",
+            _canonical_tasks=tasks,
+            _canonical_nodes=scheduler_device_nodes,
+            _simulation_timeout_seconds=simulation_timeout,
+            _persist=False,
+            _ifogsim2_topology={
+                **topology_config,
+                "topology_id": saved_topology["topology_id"],
+                "name": saved_topology["name"],
+            },
+        )
+    except ProviderError as exc:
+        raise SimulationError(str(exc), exc.status_code) from exc
+
+    experiment["configuration"]["ifogsim2_topology_id"] = topology_id
+    experiment["configuration"]["ifogsim2_topology_snapshot"] = topology_config
+    experiment["configuration"]["topology_layout"] = saved_topology["layout"]
+    experiment["configuration"]["simulation_timeout_seconds"] = simulation_timeout
+    experiment["configuration"]["requirements"] = normalized_requirements
+    if preview is not None:
+        experiment["configuration"]["workload_mode"] = "SYNTHETIC"
+        experiment["configuration"]["synthetic_profile"] = preview["profile"]
+        experiment["configuration"]["workload_fingerprint"] = preview[
+            "workload_fingerprint"
+        ]
+    experiment = database.save_virtual_fog_experiment(experiment)
+    return jsonify(engine="ifogsim2", source_mode="virtual", experiment=experiment), 201
+
+
+@api.get("/ifogsim2/experiments")
+def list_ifogsim2_workspace_experiments():
+    limit, offset = _pagination_args()
+    return jsonify(
+        engine="ifogsim2",
+        experiments=current_app.extensions["fogflow_database"].list_ifogsim2_experiments(
+            limit=limit, offset=offset
+        ),
+    )
+
+
+@api.get("/ifogsim2/experiments/<experiment_id>")
+def get_ifogsim2_workspace_experiment(experiment_id: str):
+    experiment = current_app.extensions["fogflow_database"].get_virtual_fog_experiment(
+        experiment_id
+    )
+    if experiment is None or experiment.get("engine") != "ifogsim2":
+        raise SimulationError("iFogSim2 experiment not found.", 404)
+    return jsonify(engine="ifogsim2", experiment=experiment)
+
+
 def _json_object() -> dict[str, Any]:
     if not request.data:
         return {}
@@ -106,6 +384,54 @@ def _json_object() -> dict[str, Any]:
     if not isinstance(body, dict):
         raise SimulationError("Request body must be a JSON object.")
     return body
+
+
+def _validate_ifogsim2_layout(
+    value: Any, devices: list[dict[str, Any]]
+) -> dict[str, Any]:
+    if not isinstance(value, dict) or set(value) - {"nodes", "viewport"}:
+        raise ValueError("Topology layout must contain nodes and an optional viewport.")
+    positions = value.get("nodes")
+    device_ids = {device["device_id"] for device in devices}
+    if not isinstance(positions, dict) or set(positions) != device_ids:
+        raise ValueError("Topology layout must contain a position for every device and no unknown devices.")
+    normalized_positions = {}
+    for device_id, position in positions.items():
+        if not isinstance(position, dict) or set(position) != {"x", "y"}:
+            raise ValueError(f"Topology layout position for {device_id} must contain x and y.")
+        normalized_positions[device_id] = {
+            "x": _ifog_finite_number(position["x"], f"layout.nodes.{device_id}.x"),
+            "y": _ifog_finite_number(position["y"], f"layout.nodes.{device_id}.y"),
+        }
+    normalized = {"nodes": normalized_positions}
+    viewport = value.get("viewport")
+    if viewport is not None:
+        if not isinstance(viewport, dict) or set(viewport) != {"x", "y", "zoom"}:
+            raise ValueError("Topology layout viewport must contain x, y, and zoom.")
+        normalized["viewport"] = {
+            "x": _ifog_finite_number(viewport["x"], "layout.viewport.x"),
+            "y": _ifog_finite_number(viewport["y"], "layout.viewport.y"),
+            "zoom": _ifog_finite_number(viewport["zoom"], "layout.viewport.zoom", minimum=0.01),
+        }
+    return normalized
+
+
+def _ifog_finite_number(
+    value: Any, field: str, *, minimum: float = -float("inf")
+) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field} must be a number.")
+    result = float(value)
+    if not math.isfinite(result) or result < minimum:
+        raise ValueError(f"{field} must be finite and at least {minimum}.")
+    return result
+
+
+def _ifog_integer(value: Any, field: str, minimum: int, maximum: int) -> int:
+    number = _ifog_finite_number(value, field, minimum=minimum)
+    if number > maximum or number != math.floor(number):
+        raise ValueError(f"{field} must be a whole number between {minimum} and {maximum}.")
+    return int(number)
 
 
 def _pagination_args() -> tuple[int, int]:
@@ -174,6 +500,177 @@ def regenerate_virtual_fog_nodes():
     )
 
 
+@api.get("/virtual-fog/topologies")
+def list_virtual_fog_topologies():
+    database = current_app.extensions["fogflow_database"]
+    return jsonify(
+        source_mode="virtual",
+        engine="python",
+        provenance="SIMULATED",
+        topologies=database.list_virtual_fog_topologies(),
+    )
+
+
+@api.post("/virtual-fog/topologies")
+def save_virtual_fog_topology():
+    body = _json_object()
+    allowed = {"topology_id", "name", "nodes", "links", "layout"}
+    if set(body) - allowed:
+        raise SimulationError("Topology contains unsupported fields.")
+    name = body.get("name")
+    nodes = body.get("nodes")
+    links = body.get("links")
+    layout = body.get("layout")
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
+        raise SimulationError("Topology name must contain 1 to 120 characters.")
+    if not isinstance(nodes, list) or not nodes or len(nodes) > 100:
+        raise SimulationError("Topology must contain between 1 and 100 virtual nodes.")
+    if not isinstance(links, list) or len(links) > 500:
+        raise SimulationError("Topology links must be a list with at most 500 entries.")
+    if not isinstance(layout, dict):
+        raise SimulationError("Topology layout must be an object.")
+    normalized_nodes = []
+    node_ids = set()
+    for index, node in enumerate(nodes):
+        if not isinstance(node, dict):
+            raise SimulationError(f"Topology node {index} must be an object.")
+        node_id = node.get("node_id")
+        name_value = node.get("name")
+        hardware_profile = node.get("hardware_profile")
+        config = node.get("config")
+        if (
+            not isinstance(node_id, str)
+            or not node_id
+            or node_id in node_ids
+            or not isinstance(name_value, str)
+            or not name_value
+            or hardware_profile not in {"homogeneous", "heterogeneous", "edge_cloud"}
+            or not isinstance(config, dict)
+        ):
+            raise SimulationError(
+                f"Topology node {index} requires unique node_id, name, hardware_profile, and config."
+            )
+        node_ids.add(node_id)
+        normalized_nodes.append(
+            {
+                "node_id": node_id,
+                "name": name_value,
+                "hardware_profile": hardware_profile,
+                "experiment_type": "REAL_SENSOR_SIMULATED_INFRASTRUCTURE",
+                "provenance": "SIMULATED",
+                "source_mode": "virtual",
+                "created_at": node.get("created_at")
+                or datetime.now(timezone.utc).isoformat(),
+                "config": config,
+            }
+        )
+    normalized_links = []
+    for index, link in enumerate(links):
+        if not isinstance(link, dict):
+            raise SimulationError(f"Topology link {index} must be an object.")
+        source = link.get("source")
+        target = link.get("target")
+        if (
+            not isinstance(source, str)
+            or not isinstance(target, str)
+            or source not in node_ids
+            or target not in node_ids
+            or source == target
+        ):
+            raise SimulationError(
+                f"Topology link {index} must connect two distinct saved nodes."
+            )
+        normalized_links.append(
+            {
+                "source": source,
+                "target": target,
+                "bandwidth_mbps": link.get("bandwidth_mbps"),
+                "latency_ms": link.get("latency_ms"),
+                "link_type": link.get("link_type", "configured"),
+            }
+        )
+    layout_nodes = layout.get("nodes")
+    if not isinstance(layout_nodes, dict):
+        raise SimulationError("Topology layout must include a nodes object.")
+    database = current_app.extensions["fogflow_database"]
+    topology_id = body.get("topology_id")
+    if topology_id is not None and (
+        not isinstance(topology_id, str) or not topology_id.strip()
+    ):
+        raise SimulationError("topology_id must be a non-empty string.")
+    topology_id = topology_id or f"py-topology-{uuid.uuid4().hex}"
+    existing = database.get_virtual_fog_topology(topology_id)
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        record = database.save_virtual_fog_topology(
+            topology_id,
+            name.strip(),
+            {
+                "nodes": normalized_nodes,
+                "links": normalized_links,
+            },
+            layout,
+            existing["created_at"] if existing is not None else now,
+            now,
+        )
+        database.apply_virtual_fog_topology_nodes(normalized_nodes)
+    except (sqlite3.IntegrityError, ValueError, TypeError) as exc:
+        raise SimulationError(
+            f"Topology could not be saved: {exc}",
+            409,
+        ) from exc
+    return jsonify(
+        source_mode="virtual",
+        engine="python",
+        provenance="SIMULATED",
+        topology=record,
+    ), 201
+
+
+@api.get("/virtual-fog/topologies/<topology_id>")
+def get_virtual_fog_topology(topology_id: str):
+    database = current_app.extensions["fogflow_database"]
+    topology = database.get_virtual_fog_topology(topology_id)
+    if topology is None:
+        raise SimulationError("Python topology not found.", 404)
+    return jsonify(
+        source_mode="virtual",
+        engine="python",
+        provenance="SIMULATED",
+        topology=topology,
+    )
+
+
+@api.post("/virtual-fog/topologies/<topology_id>/apply")
+def apply_virtual_fog_topology(topology_id: str):
+    database = current_app.extensions["fogflow_database"]
+    topology = database.get_virtual_fog_topology(topology_id)
+    if topology is None:
+        raise SimulationError("Python topology not found.", 404)
+    nodes = database.apply_virtual_fog_topology_nodes(
+        topology["topology"]["nodes"]
+    )
+    return jsonify(
+        source_mode="virtual",
+        engine="python",
+        provenance="SIMULATED",
+        topology=topology,
+        nodes=nodes,
+    )
+
+
+@api.delete("/virtual-fog/topologies/<topology_id>")
+def delete_virtual_fog_topology(topology_id: str):
+    database = current_app.extensions["fogflow_database"]
+    if not database.delete_virtual_fog_topology(topology_id):
+        raise SimulationError("Python topology not found.", 404)
+    return jsonify(
+        source_mode="virtual",
+        engine="python",
+        deleted_count=1,
+    )
+
+
 @api.get("/virtual-fog/observations")
 def get_virtual_fog_observations():
     limit, offset = _pagination_args()
@@ -225,6 +722,21 @@ def get_virtual_fog_algorithms():
             if algorithm in ALGORITHMS
         ],
     )
+
+
+@api.post("/virtual-fog/workloads/synthetic/preview")
+def preview_synthetic_virtual_fog_workload():
+    body = _json_object()
+    allowed = {"count", "profile", "random_seed", "requirements"}
+    if set(body) - allowed:
+        raise SimulationError("Synthetic workload preview contains unsupported fields.")
+    preview = _virtual_fog_benchmarks().preview_synthetic_workload(
+        count=body.get("count"),
+        profile=body.get("profile", "balanced"),
+        random_seed=body.get("random_seed", 20261207),
+        requirements=body.get("requirements", {}),
+    )
+    return jsonify(**preview)
 
 
 @api.post("/virtual-fog/experiments")

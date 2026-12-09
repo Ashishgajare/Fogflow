@@ -1,0 +1,74 @@
+{
+  "schema_version": "1.0",
+  "experiment_id": "adapter-fixture-not-real-observation",
+  "random_seed": 42,
+  "engine": "ifogsim2",
+  "simulation_timeout_seconds": 120,
+  "devices": [
+    {
+      "device_id": "cloud-1",
+      "device_name": "cloud-1",
+      "device_type": "cloud",
+      "cpu_cores": 4,
+      "ram_mb": 8192,
+      "storage_mb": 10240,
+      "mips_per_core": 1000,
+      "uplink_bandwidth": 100,
+      "downlink_bandwidth": 100,
+      "processing_rate": 0.01,
+      "power_model_parameters": {
+        "busy_watts": 100,
+        "idle_watts": 50
+      }
+    },
+    {
+      "device_id": "edge-1",
+      "device_name": "edge-1",
+      "device_type": "edge",
+      "cpu_cores": 2,
+      "ram_mb": 2048,
+      "storage_mb": 4096,
+      "mips_per_core": 1000,
+      "uplink_bandwidth": 20,
+      "downlink_bandwidth": 20,
+      "processing_rate": 0.001,
+      "power_model_parameters": {
+        "busy_watts": 50,
+        "idle_watts": 10
+      }
+    }
+  ],
+  "network_topology": [
+    {
+      "source_device_id": "cloud-1",
+      "destination_device_id": "edge-1",
+      "bandwidth": 20,
+      "latency_ms": 5,
+      "link_type": "parent_child"
+    }
+  ],
+  "tasks": [
+    {
+      "task_id": "fixture-task-1",
+      "operation": "fixture processing operation",
+      "input_observation_id": "fixture-observation-1",
+      "input_observation_source": "TEST_FIXTURE_NOT_REAL_DATA",
+      "input_value": 17.4,
+      "input_unit": "ug/m3",
+      "input_timestamp": "2025-01-01T12:00:00Z",
+      "sensor_gateway_device_id": "edge-1",
+      "cpu_requirement": 0.5,
+      "ram_requirement_mb": 256,
+      "storage_requirement_mb": 128,
+      "network_payload_mb": 0.001,
+      "estimated_work_length": 100000
+    }
+  ],
+  "placement_plan": [
+    {
+      "task_id": "fixture-task-1",
+      "selected_device_id": "cloud-1",
+      "scheduling_algorithm": "round_robin"
+    }
+  ]
+}

@@ -1,0 +1,703 @@
+.real-infrastructure-workspace {
+  display: grid;
+  gap: 16px;
+}
+
+.real-infra-heading {
+  align-items: flex-start;
+}
+
+.real-infra-heading .shared-status {
+  white-space: nowrap;
+}
+
+.real-infra-tabs {
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 8px;
+}
+
+.real-infra-tab {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 8px 10px;
+  font: inherit;
+}
+
+.real-infra-tab:hover,
+.real-infra-tab--active {
+  background: var(--surface-low);
+  border-color: var(--line);
+  color: var(--cyan);
+}
+
+.real-infra-metrics {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.real-infra-panel {
+  min-height: 300px;
+  padding: 16px;
+}
+
+.real-infra-panel h2 {
+  color: var(--text);
+  font-size: 14px;
+  margin: 7px 0 12px;
+}
+
+.real-infra-panel-heading,
+.real-infra-worker-card-top {
+  align-items: flex-start;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.real-infra-worker-grid,
+.real-infra-overview-bottom {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 12px;
+}
+
+.real-infra-worker-card {
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  cursor: pointer;
+  min-width: 0;
+  padding: 12px;
+  text-align: left;
+}
+
+.real-infra-worker-card:hover {
+  border-color: var(--cyan-bright);
+}
+
+.real-infra-worker-card > small,
+.real-infra-worker-card-top + small,
+.real-infra-provenance {
+  color: var(--text-muted);
+  display: block;
+  font-size: 10px;
+  margin-top: 6px;
+}
+
+.real-infra-resource-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-top: 14px;
+}
+
+.real-infra-resource-grid > div {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 9px;
+}
+
+.real-infra-resource-grid span,
+.real-infra-resource-grid small {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.real-infra-resource-grid strong {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.real-infra-list-row {
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  font-size: 11px;
+  gap: 5px;
+  margin: 0;
+  padding: 10px 0;
+}
+
+.real-infra-list-row span,
+.real-infra-muted,
+.real-infra-note,
+.real-infra-detail-panel p {
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.real-infra-toolbar {
+  align-items: end;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.real-infra-toolbar label {
+  color: var(--text-muted);
+  display: grid;
+  font-size: 10px;
+  gap: 5px;
+}
+
+.real-infra-toolbar input,
+.real-infra-toolbar select {
+  background: var(--surface-lowest);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--text);
+  font: inherit;
+  min-height: 34px;
+  min-width: 180px;
+  padding: 6px 9px;
+}
+
+.real-infra-table-scroll {
+  overflow: auto;
+}
+
+.real-infra-table {
+  border-collapse: collapse;
+  min-width: 1100px;
+  width: 100%;
+}
+
+.real-infra-table th,
+.real-infra-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 10px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.real-infra-table th {
+  color: var(--text-dim);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 9px;
+  text-transform: uppercase;
+}
+
+.real-infra-table td {
+  color: var(--text);
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.real-infra-table td small {
+  color: var(--text-muted);
+  display: block;
+  font-size: 9px;
+  margin-top: 4px;
+}
+
+.real-infra-row-selected {
+  background: var(--surface-low);
+}
+
+.real-infra-detail-panel {
+  margin-top: 12px;
+  padding: 16px;
+}
+
+.real-infra-detail-panel h2 {
+  color: var(--text);
+  font-size: 16px;
+  margin: 6px 0;
+}
+
+.real-infra-detail-meta {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: 14px;
+}
+
+.real-infra-detail-meta > span {
+  color: var(--text-muted);
+  display: grid;
+  font-size: 10px;
+  gap: 4px;
+}
+
+.real-infra-detail-meta strong {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.real-infra-network-toolbar {
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px;
+}
+
+.real-infra-network-toolbar .real-infra-toolbar {
+  align-items: end;
+}
+
+.real-infra-network-toolbar input,
+.real-infra-network-toolbar select {
+  background: var(--surface-lowest);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--text);
+  font: inherit;
+  min-height: 34px;
+  min-width: 180px;
+  padding: 6px 9px;
+}
+
+.real-infra-network-columns {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.real-infra-network-table {
+  min-width: 760px;
+}
+
+.real-infra-rate-bars {
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+}
+
+.real-infra-rate-bars > div > span {
+  color: var(--text-muted);
+  display: block;
+  font-size: 10px;
+  margin-bottom: 5px;
+}
+
+.real-infra-rate-row {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  height: 8px;
+  margin: 4px 0;
+  position: relative;
+}
+
+.real-infra-rate-row i {
+  background: var(--cyan-bright);
+  border-radius: 3px;
+  height: 5px;
+  min-width: 1px;
+}
+
+.real-infra-rate-row--tx i {
+  background: var(--blue);
+}
+
+.real-infra-rate-row small {
+  color: var(--text-dim);
+  font-size: 8px;
+  line-height: 1;
+}
+
+.real-infra-advanced {
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px;
+}
+
+.real-infra-advanced summary {
+  color: var(--text);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.real-infra-advanced-grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  margin-top: 12px;
+}
+
+.real-infra-advanced-grid > div {
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  display: flex;
+  font-size: 10px;
+  justify-content: space-between;
+  padding: 8px;
+}
+
+.real-infra-schedule-create {
+  display: grid;
+  gap: 12px;
+}
+
+.real-infra-schedule-create h2 {
+  margin-bottom: 5px;
+}
+
+.real-infra-schedule-form {
+  display: grid;
+  gap: 12px;
+}
+
+.real-infra-schedule-form label {
+  color: var(--text-muted);
+  display: grid;
+  font-size: 10px;
+  gap: 5px;
+}
+
+.real-infra-schedule-form select,
+.real-infra-schedule-form input {
+  background: var(--surface-lowest);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--text);
+  font: inherit;
+  min-height: 34px;
+  min-width: 0;
+  padding: 6px 9px;
+}
+
+.real-infra-task-evidence {
+  background: var(--surface-low);
+  border-left: 2px solid var(--cyan-bright);
+  display: grid;
+  font-size: 11px;
+  gap: 5px;
+  padding: 10px;
+}
+
+.real-infra-task-evidence span,
+.real-infra-task-evidence small {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.real-infra-schedule-fields {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+}
+
+.real-infra-scheduling-table {
+  min-width: 1060px;
+}
+
+.real-infra-decision-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: 12px;
+}
+
+.real-infra-decision-grid > div {
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  min-width: 0;
+  padding: 10px;
+}
+
+.real-infra-decision-grid h3 {
+  color: var(--text);
+  font-size: 11px;
+  margin: 0 0 8px;
+}
+
+.real-infra-decision-grid details {
+  border-bottom: 1px solid var(--line);
+  padding: 7px 0;
+}
+
+.real-infra-decision-grid summary {
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 10px;
+}
+
+.real-infra-decision-grid pre {
+  background: var(--surface-lowest);
+  color: var(--text-muted);
+  font-size: 9px;
+  max-height: 240px;
+  overflow: auto;
+  padding: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.real-infra-exclusion {
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  font-size: 10px;
+  gap: 4px;
+  padding: 7px 0;
+}
+
+.real-infra-exclusion span {
+  color: var(--text-muted);
+}
+
+.real-infra-topology-legend {
+  align-items: center;
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 10px;
+  gap: 12px;
+  padding: 10px 12px;
+}
+
+.real-infra-topology-legend > span {
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
+}
+
+.real-infra-legend-dot {
+  background: var(--green);
+  border-radius: 50%;
+  display: inline-block;
+  height: 8px;
+  width: 8px;
+}
+
+.real-infra-legend-dot--source {
+  background: var(--cyan-bright);
+}
+
+.real-infra-legend-line {
+  border-top: 2px solid var(--green);
+  display: inline-block;
+  width: 18px;
+}
+
+.real-infra-legend-line--stale {
+  border-color: var(--amber);
+  border-top-style: dashed;
+}
+
+.real-infra-topology-layout {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) 280px;
+}
+
+.real-infra-topology-panel {
+  min-height: 520px;
+  overflow: hidden;
+  padding: 0;
+}
+
+.real-infra-topology-canvas {
+  height: 520px;
+  position: relative;
+}
+
+.real-infra-topology-canvas .react-flow {
+  background: var(--surface-lowest);
+}
+
+.real-infra-topology-canvas .react-flow__edge-text {
+  fill: var(--text-muted);
+}
+
+.real-infra-topology-canvas .react-flow__controls button {
+  background: var(--surface);
+  border-bottom-color: var(--line);
+  color: var(--text);
+  fill: var(--text);
+}
+
+.real-infra-topology-canvas .react-flow__minimap {
+  background: var(--surface-low);
+}
+
+.real-infra-topology-actions {
+  display: flex;
+  gap: 6px;
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  z-index: 4;
+}
+
+.real-infra-topology-actions .control-button {
+  min-height: 30px;
+  padding: 5px 8px;
+}
+
+.real-infra-topology-inspector {
+  align-self: start;
+  min-height: 220px;
+  padding: 14px;
+}
+
+.real-infra-topology-inspector h2 {
+  color: var(--text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.real-infra-topology-inspector p {
+  border-bottom: 1px solid var(--line);
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.5;
+  padding-bottom: 6px;
+}
+
+.real-infra-history-filters {
+  align-items: end;
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px;
+}
+
+.real-infra-history-filters label {
+  color: var(--text-muted);
+  display: grid;
+  font-size: 10px;
+  gap: 5px;
+}
+
+.real-infra-history-filters input,
+.real-infra-history-filters select {
+  background: var(--surface-lowest);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--text);
+  font: inherit;
+  min-height: 34px;
+  min-width: 180px;
+  padding: 6px 9px;
+}
+
+.real-infra-node-trend {
+  border-bottom: 1px solid var(--line);
+  margin: 8px 0;
+  padding: 8px 0 12px;
+}
+
+.real-infra-node-trend > strong {
+  color: var(--text);
+  font-size: 11px;
+}
+
+.real-infra-trend {
+  margin-top: 8px;
+  min-height: 130px;
+}
+
+.real-infra-trend svg {
+  display: block;
+  height: 150px;
+  overflow: visible;
+  width: 100%;
+}
+
+.real-infra-trend svg line {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.real-infra-trend svg text {
+  fill: var(--text-dim);
+  font-size: 8px;
+}
+
+.real-infra-trend svg path {
+  fill: none;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.real-infra-trend-legend {
+  display: flex;
+  gap: 14px;
+  margin-top: 4px;
+}
+
+.real-infra-trend-legend span {
+  align-items: center;
+  color: var(--text-muted);
+  display: inline-flex;
+  font-size: 9px;
+  gap: 5px;
+}
+
+.real-infra-trend-legend i {
+  border-radius: 50%;
+  display: inline-block;
+  height: 7px;
+  width: 7px;
+}
+
+.real-infra-history-columns {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 860px) {
+  .real-infra-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .real-infra-resource-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .real-infra-decision-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .real-infra-topology-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .real-infra-history-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .real-infra-metrics {
+    grid-template-columns: 1fr;
+  }
+
+  .real-infra-heading {
+    flex-direction: column;
+  }
+
+  .real-infra-worker-grid,
+  .real-infra-overview-bottom,
+  .real-infra-detail-meta {
+    grid-template-columns: 1fr;
+  }
+}

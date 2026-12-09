@@ -31,6 +31,7 @@ import {
   type VirtualFogOperation,
   type VirtualFogTask,
 } from './api'
+import { StatusBadge } from './components/SharedShell'
 import './VirtualFogLab.css'
 
 const operationLabels: Record<VirtualFogOperation, string> = {
@@ -180,7 +181,11 @@ function SimulationMetric({
   )
 }
 
-export default function VirtualFogLab() {
+export default function VirtualFogLab({
+  initialEngine,
+}: {
+  initialEngine?: VirtualFogEngine
+} = {}) {
   const [nodes, setNodes] = useState<VirtualFogNode[]>([])
   const [observations, setObservations] = useState<RealMeasurement[]>([])
   const [observationTotal, setObservationTotal] = useState(0)
@@ -207,7 +212,9 @@ export default function VirtualFogLab() {
     'air_quality_classification',
   ])
   const [selectedAlgorithms, setSelectedAlgorithms] = useState<Algorithm[]>([])
-  const [selectedEngine, setSelectedEngine] = useState<VirtualFogEngine>('python')
+  const [selectedEngine, setSelectedEngine] = useState<VirtualFogEngine>(
+    initialEngine ?? 'python',
+  )
   const [schedulingMode, setSchedulingMode] = useState<'manual' | 'adaptive'>('manual')
   const [adaptiveObjective, setAdaptiveObjective] =
     useState<AdaptiveObjective>('balanced')
@@ -838,11 +845,11 @@ export default function VirtualFogLab() {
     <div className="dashboard-content vfl-content">
       <section className="workspace-heading">
         <div>
-          <span className="section-label">Isolated simulation workspace</span>
-          <h1>Virtual Fog Lab</h1>
+          <span className="section-label">Simulation Lab · {selectedEngine === 'python' ? 'Python Simulator' : 'iFogSim2 Simulator'}</span>
+          <h1>{selectedEngine === 'python' ? 'Python Simulator' : 'iFogSim2 Simulator'}</h1>
           <p>Benchmark existing schedulers against real OpenAQ observations on simulated infrastructure. Results are not physical execution measurements.</p>
         </div>
-        <span className="vfl-simulated-badge">SIMULATED · REAL SENSOR INPUT</span>
+        <StatusBadge tone="info">SIMULATED · REAL SENSOR INPUT</StatusBadge>
       </section>
 
       {error && <div className="vfl-message vfl-message--error" role="alert">{error}</div>}

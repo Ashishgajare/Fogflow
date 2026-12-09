@@ -629,6 +629,7 @@ class VirtualFogLab:
         _persist: bool = True,
         _benchmark_mode: bool = False,
         _ifogsim2_parameters: dict[str, Any] | None = None,
+        _ifogsim2_topology: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if not isinstance(engine, str) or engine not in {"python", "ifogsim2"}:
             raise ProviderError(
@@ -881,6 +882,7 @@ class VirtualFogLab:
                         or self.ifogsim2_runner.simulation_timeout_seconds
                     ),
                     ifogsim2_parameters=_ifogsim2_parameters,
+                    ifogsim2_topology=_ifogsim2_topology,
                 )
             except IFogSim2ExecutionError as exc:
                 raise ProviderError("ifogsim2", str(exc), exc.status_code) from exc

@@ -17,6 +17,25 @@
   --blue: #77a9ff;
 }
 
+:root[data-theme='light'] {
+  --canvas: #eef3f7;
+  --surface-lowest: #f8fafc;
+  --surface-low: #f1f5f9;
+  --surface: #ffffff;
+  --surface-high: #e7eef4;
+  --surface-raised: #ffffff;
+  --line: rgb(100 116 139 / 24%);
+  --line-strong: rgb(100 116 139 / 42%);
+  --text: #172033;
+  --text-muted: #5e6a7d;
+  --text-dim: #7b8798;
+  --cyan: #087e9b;
+  --cyan-bright: #0891b2;
+  --green: #18794e;
+  --amber: #9a6700;
+  --blue: #315ea8;
+}
+
 .dashboard {
   min-height: 100vh;
   background:
@@ -121,6 +140,29 @@
 
 .topbar-right {
   gap: 10px;
+}
+
+.theme-toggle {
+  align-items: center;
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  height: 34px;
+  justify-content: center;
+  padding: 0;
+  width: 34px;
+}
+
+.theme-toggle:hover {
+  border-color: var(--line-strong);
+  color: var(--cyan);
+}
+
+.theme-toggle .material-symbols-outlined {
+  font-size: 18px;
 }
 
 .mode-selector {
@@ -264,6 +306,23 @@
   min-height: calc(100vh - 68px);
 }
 
+.page-breadcrumb {
+  align-items: center;
+  color: var(--text-dim);
+  display: flex;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 9px;
+  gap: 7px;
+  letter-spacing: 0.04em;
+  margin: 0 0 14px 8px;
+  text-transform: uppercase;
+}
+
+.page-breadcrumb strong {
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
 .sidebar {
   background: var(--surface-lowest);
   border-right: 1px solid var(--line);
@@ -334,6 +393,69 @@
 
 .navigation-link .material-symbols-outlined {
   font-size: 18px;
+}
+
+.product-navigation {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.navigation-group {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.navigation-group:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.navigation-group-title {
+  align-items: center;
+  color: var(--text-dim);
+  cursor: pointer;
+  display: flex;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 9px;
+  font-weight: 700;
+  gap: 7px;
+  letter-spacing: 0.08em;
+  list-style: none;
+  padding: 5px 9px 7px;
+  text-transform: uppercase;
+}
+
+.navigation-group-title::-webkit-details-marker {
+  display: none;
+}
+
+.navigation-engine {
+  border: 1px solid var(--cyan);
+  border-radius: 50%;
+  height: 6px;
+  width: 6px;
+}
+
+.navigation-engine--python {
+  background: var(--green);
+  border-color: var(--green);
+}
+
+.navigation-engine--ifogsim2 {
+  background: var(--blue);
+  border-color: var(--blue);
+}
+
+.navigation-engine--real-world {
+  background: var(--amber);
+  border-color: var(--amber);
+}
+
+.navigation-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
 
 .sidebar-footer {
@@ -1364,7 +1486,7 @@
 }
 
 .workspace-heading h1 {
-  color: #f5f7ff;
+  color: var(--text);
   font-size: clamp(21px, 3vw, 28px);
   letter-spacing: -0.04em;
   margin: 8px 0 6px;
@@ -1376,6 +1498,110 @@
   line-height: 1.55;
   margin: 0;
   max-width: 760px;
+}
+
+.shared-status {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  display: inline-flex;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 5px 8px;
+  text-transform: uppercase;
+}
+
+.shared-status--success {
+  border-color: rgb(78 222 163 / 28%);
+  color: var(--green);
+}
+
+.shared-status--warning {
+  border-color: rgb(255 185 95 / 32%);
+  color: var(--amber);
+}
+
+.shared-status--danger,
+.shared-status--error {
+  border-color: rgb(255 122 145 / 32%);
+  color: #ff7a91;
+}
+
+.shared-status--info {
+  border-color: rgb(119 169 255 / 32%);
+  color: var(--blue);
+}
+
+.shared-metric-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: grid;
+  gap: 6px;
+  min-height: 112px;
+  padding: 14px;
+}
+
+.shared-metric-card-label,
+.shared-metric-card-detail {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.shared-metric-card-value {
+  color: var(--text);
+  font-size: 24px;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+}
+
+.shared-metric-card-value--success { color: var(--green); }
+.shared-metric-card-value--warning { color: var(--amber); }
+.shared-metric-card-value--danger { color: #ff7a91; }
+.shared-metric-card-value--info { color: var(--blue); }
+
+.shared-state {
+  align-items: center;
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  justify-content: center;
+  min-height: 160px;
+  padding: 20px;
+  text-align: center;
+}
+
+.shared-state p {
+  color: var(--text-muted);
+  margin: 0;
+  max-width: 520px;
+}
+
+.shared-state--error {
+  border-color: rgb(255 122 145 / 28%);
+  color: #ff7a91;
+}
+
+.shared-state--empty .material-symbols-outlined,
+.shared-state--error .material-symbols-outlined {
+  font-size: 28px;
+}
+
+.shared-state-spinner {
+  border: 2px solid var(--line);
+  border-radius: 50%;
+  border-top-color: var(--cyan);
+  height: 20px;
+  width: 20px;
+  animation: fogflow-spin 800ms linear infinite;
+}
+
+@keyframes fogflow-spin {
+  to { transform: rotate(360deg); }
 }
 
 .benchmark-config {
@@ -2085,6 +2311,23 @@
     scrollbar-width: thin;
   }
 
+  .product-navigation {
+    flex-direction: row;
+    overflow-x: auto;
+  }
+
+  .navigation-group {
+    border-right: 1px solid var(--line);
+    border-top: 0;
+    flex: 0 0 auto;
+    min-width: 150px;
+    padding: 0 8px 0 0;
+  }
+
+  .navigation-group-items {
+    flex-direction: row;
+  }
+
   .navigation-link {
     border-bottom: 2px solid transparent;
     border-left: 0;
@@ -2380,5 +2623,1068 @@
 
   .comparison-chart-values {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.python-simulator {
+  min-width: 0;
+}
+
+.python-simulator-heading {
+  align-items: center;
+}
+
+.python-tab-list {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.python-tab {
+  align-items: center;
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 7px;
+  min-height: 38px;
+  padding: 8px 10px;
+}
+
+.python-tab .material-symbols-outlined {
+  font-size: 17px;
+}
+
+.python-tab:hover,
+.python-tab--active {
+  border-color: var(--line-strong);
+  color: var(--cyan);
+}
+
+.python-overview-grid,
+.python-scheduling-grid,
+.python-execution-grid,
+.python-workload-grid,
+.python-benchmark-grid,
+.python-history-grid,
+.python-results-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+
+.python-overview-actions,
+.python-scheduling-policy,
+.python-scheduling-config,
+.python-execution-summary,
+.python-execution-timeline,
+.python-workload-config,
+.python-workload-preview,
+.python-benchmark-controls,
+.python-benchmark-results,
+.python-history-grid > article,
+.python-placements,
+.python-result-card {
+  padding: 16px;
+}
+
+.python-overview-actions {
+  grid-column: 1 / -1;
+}
+
+.python-overview-actions > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.python-panel-heading,
+.python-results-heading {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.python-panel-heading strong,
+.python-results-heading h2 {
+  color: var(--text);
+  font-size: 13px;
+  margin: 0;
+}
+
+.python-topology-workspace,
+.python-topology-grid {
+  min-height: 620px;
+  min-width: 0;
+}
+
+.python-topology-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: 210px minmax(360px, 1fr) 250px;
+}
+
+.python-topology-palette,
+.python-topology-inspector {
+  min-height: 620px;
+  padding: 12px;
+}
+
+.python-topology-canvas {
+  background:
+    radial-gradient(circle at 50% 20%, rgb(34 211 238 / 5%), transparent 20rem),
+    var(--surface-lowest);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  min-height: 620px;
+  overflow: hidden;
+}
+
+.python-topology-canvas .react-flow__node {
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  color: var(--text);
+  font-size: 11px;
+  min-width: 130px;
+  padding: 8px;
+  text-align: center;
+}
+
+.python-palette-node {
+  align-items: center;
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--text);
+  cursor: grab;
+  display: grid;
+  gap: 4px;
+  grid-template-columns: 28px 1fr;
+  margin-top: 8px;
+  padding: 9px;
+  text-align: left;
+  width: 100%;
+}
+
+.python-palette-node small {
+  color: var(--text-muted);
+  grid-column: 2;
+}
+
+.python-palette-node .material-symbols-outlined {
+  color: var(--cyan);
+  grid-row: 1 / span 2;
+}
+
+.python-template-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 16px;
+}
+
+.python-template-list .button {
+  justify-content: flex-start;
+  width: 100%;
+}
+
+.python-inspector-fields,
+.python-save-controls,
+.python-saved-topologies,
+.python-execution-summary dl,
+.python-result-card dl {
+  display: grid;
+  gap: 8px;
+}
+
+.python-inspector-fields label,
+.python-save-controls label,
+.python-fault-input,
+.python-workload-config label,
+.python-scheduling-config label {
+  color: var(--text-muted);
+  display: grid;
+  font-size: 10px;
+  gap: 5px;
+}
+
+.python-inspector-fields input,
+.python-inspector-fields select,
+.python-save-controls input,
+.python-fault-input textarea,
+.python-workload-config input,
+.python-workload-config select,
+.python-scheduling-config input,
+.python-scheduling-config select {
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  min-height: 36px;
+  padding: 7px 8px;
+  width: 100%;
+}
+
+.python-save-controls {
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+  padding-top: 12px;
+}
+
+.python-saved-topologies {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 12px;
+}
+
+.python-saved-topology {
+  align-items: center;
+  display: grid;
+  gap: 6px;
+  grid-template-columns: 1fr auto;
+}
+
+.python-saved-topology button {
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+
+.python-saved-topology .python-saved-delete {
+  color: #ff7a91;
+  font-size: 10px;
+}
+
+.python-editor-notice,
+.python-editor-error,
+.python-notice {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 8px 10px;
+}
+
+.python-editor-notice,
+.python-notice {
+  color: var(--green);
+}
+
+.python-editor-error {
+  color: #ff7a91;
+}
+
+.python-workload-grid,
+.python-scheduling-grid,
+.python-benchmark-grid,
+.python-history-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.python-form-grid,
+.python-algorithm-grid,
+.python-preview-list,
+.python-benchmark-summary,
+.python-history-list {
+  display: grid;
+  gap: 8px;
+}
+
+.python-form-grid {
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+.python-operation-list {
+  display: grid;
+  gap: 6px;
+  grid-column: 1 / -1;
+}
+
+.python-operation-list label,
+.python-preview-list label,
+.python-algorithm-option {
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--text);
+  display: flex;
+  gap: 8px;
+  padding: 8px;
+}
+
+.python-preview-list > div,
+.python-preview-list > label,
+.python-benchmark-summary > div,
+.python-history-list > button {
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--text);
+  display: grid;
+  gap: 4px;
+  padding: 9px;
+}
+
+.python-preview-list small,
+.python-benchmark-summary small,
+.python-history-list small {
+  color: var(--text-muted);
+}
+
+.python-history-list > button {
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+}
+
+.python-algorithm-grid {
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+}
+
+.python-algorithm-option code {
+  color: var(--text-dim);
+  display: block;
+  font-size: 9px;
+  margin-top: 3px;
+}
+
+.python-adaptive-explanation {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 12px;
+}
+
+.python-adaptive-explanation p {
+  color: var(--text-muted);
+  line-height: 1.55;
+  margin: 8px 0 0;
+}
+
+.python-fault-input {
+  margin-top: 12px;
+}
+
+.python-execution-summary dl,
+.python-result-card dl {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.python-execution-summary dl div,
+.python-result-card dl div {
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  gap: 3px;
+  padding: 7px 0;
+}
+
+.python-execution-summary dt,
+.python-result-card dt {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.python-execution-summary dd,
+.python-result-card dd {
+  margin: 0;
+}
+
+.python-playback-controls {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.python-playback-event {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: grid;
+  gap: 7px;
+  margin-top: 12px;
+  padding: 12px;
+}
+
+.python-playback-event small,
+.python-playback-event span {
+  color: var(--text-muted);
+}
+
+.python-results {
+  display: grid;
+  gap: 12px;
+}
+
+.python-results-heading {
+  margin: 0;
+}
+
+.python-results-grid {
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+@media (max-width: 980px) {
+  .python-topology-grid {
+    grid-template-columns: 180px minmax(360px, 1fr);
+  }
+
+  .python-topology-inspector {
+    grid-column: 1 / -1;
+    min-height: auto;
+  }
+
+  .python-workload-grid,
+  .python-scheduling-grid,
+  .python-execution-grid,
+  .python-benchmark-grid,
+  .python-history-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 720px) {
+  .python-topology-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .python-topology-palette,
+  .python-topology-inspector,
+  .python-topology-canvas {
+    min-height: 420px;
+  }
+
+  .python-topology-palette {
+    min-height: auto;
+  }
+}
+
+.ifog-workspace {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+
+.ifog-workspace-heading,
+.ifog-section-heading,
+.ifog-results-heading,
+.ifog-event-controls,
+.ifog-execution-actions {
+  align-items: center;
+  display: flex;
+  gap: 14px;
+  justify-content: space-between;
+}
+
+.ifog-workspace-heading h1,
+.ifog-results-heading h2,
+.ifog-overview-card h2,
+.ifog-config-panel h2,
+.ifog-execution h2,
+.ifog-section-heading h2 {
+  margin: 4px 0;
+}
+
+.ifog-workspace-heading p,
+.ifog-results-heading p,
+.ifog-overview-card p,
+.ifog-config-panel p {
+  color: var(--text-muted);
+  margin: 6px 0 0;
+}
+
+.ifog-workspace-tabs,
+.ifog-result-tabs {
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 7px;
+}
+
+.ifog-workspace-tabs button,
+.ifog-result-tabs button {
+  align-items: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 7px;
+  min-height: 38px;
+  padding: 8px 11px;
+}
+
+.ifog-workspace-tabs button.is-active,
+.ifog-result-tabs button[aria-selected="true"] {
+  background: var(--surface-low);
+  border-color: var(--line);
+  color: var(--text-primary);
+}
+
+.ifog-workspace-tabs .material-symbols-outlined {
+  font-size: 18px;
+}
+
+.ifog-overview,
+.ifog-task-workspace,
+.ifog-config-layout {
+  display: grid;
+  gap: 16px;
+}
+
+.ifog-overview-grid,
+.ifog-config-layout {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ifog-overview-card,
+.ifog-config-panel,
+.ifog-execution,
+.ifog-history,
+.ifog-results,
+.ifog-task-list,
+.ifog-recent {
+  padding: 18px;
+}
+
+.ifog-overview-card ul {
+  color: var(--text-muted);
+  display: grid;
+  gap: 9px;
+  padding-left: 19px;
+}
+
+.ifog-engine-note,
+.ifog-capability-banner,
+.ifog-provenance-note,
+.ifog-notice {
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text-muted);
+  padding: 12px 14px;
+}
+
+.ifog-engine-note p,
+.ifog-capability-banner p {
+  margin: 5px 0 0;
+}
+
+.ifog-capability-banner code {
+  color: var(--text-primary);
+}
+
+.ifog-notice {
+  color: var(--green);
+  margin: 0;
+}
+
+.ifog-topology-layout {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(180px, 0.72fr) minmax(380px, 2fr) minmax(245px, 0.92fr);
+}
+
+.ifog-topology-palette,
+.ifog-topology-inspector {
+  align-content: start;
+  display: grid;
+  gap: 11px;
+  padding: 14px;
+}
+
+.ifog-template-list,
+.ifog-save-controls,
+.ifog-inspector-fields,
+.ifog-saved-topology {
+  display: grid;
+  gap: 8px;
+}
+
+.ifog-template-list .button {
+  justify-content: flex-start;
+  min-height: 34px;
+}
+
+.ifog-capability-note,
+.ifog-topology-inspector small,
+.ifog-save-controls small {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.ifog-topology-canvas {
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  height: 610px;
+  min-width: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.ifog-topology-canvas .react-flow {
+  background: var(--surface-low);
+}
+
+.ifog-canvas-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  left: 10px;
+  position: absolute;
+  top: 10px;
+  z-index: 4;
+}
+
+.ifog-canvas-actions .button {
+  min-height: 32px;
+  padding: 6px 9px;
+}
+
+.ifog-inspector-fields label,
+.ifog-save-controls label,
+.ifog-config-fields label,
+.ifog-field,
+.ifog-run-select {
+  display: grid;
+  gap: 5px;
+}
+
+.ifog-inspector-fields label > span,
+.ifog-save-controls label > span,
+.ifog-config-fields label > span,
+.ifog-field > span,
+.ifog-run-select > span {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.ifog-inspector-fields input,
+.ifog-inspector-fields select,
+.ifog-save-controls input,
+.ifog-config-fields input,
+.ifog-field input,
+.ifog-field select,
+.ifog-run-select select {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--text-primary);
+  min-height: 34px;
+  min-width: 0;
+  padding: 6px 8px;
+  width: 100%;
+}
+
+.ifog-save-controls {
+  border-top: 1px solid var(--line);
+  margin-top: 5px;
+  padding-top: 12px;
+}
+
+.ifog-saved-topology {
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  grid-template-columns: 1fr auto;
+  padding: 5px 0;
+}
+
+.ifog-saved-topology > button:first-child,
+.ifog-history-row {
+  background: transparent;
+  border: 0;
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.ifog-error {
+  color: #ff8296 !important;
+}
+
+.ifog-topology-validation {
+  align-items: start;
+  display: grid;
+  gap: 12px;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(200px, 0.5fr) 1fr;
+  padding: 14px 16px;
+}
+
+.ifog-topology-validation > div {
+  display: grid;
+  gap: 4px;
+}
+
+.ifog-topology-validation small,
+.ifog-topology-validation p,
+.ifog-topology-validation ul {
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.ifog-topology-validation ul {
+  padding-left: 18px;
+}
+
+.ifog-task-workspace {
+  grid-template-columns: minmax(270px, 0.8fr) minmax(0, 1.4fr);
+}
+
+.ifog-task-workspace > .ifog-capability-banner {
+  grid-column: 1 / -1;
+}
+
+.ifog-config-panel {
+  align-content: start;
+  display: grid;
+  gap: 12px;
+}
+
+.ifog-field {
+  margin: 10px 0;
+}
+
+.ifog-operation-list {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: grid;
+  gap: 8px;
+  margin: 9px 0;
+  padding: 10px;
+}
+
+.ifog-operation-list legend {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  padding: 0 5px;
+}
+
+.ifog-operation-list label,
+.ifog-algorithm-list label {
+  align-items: center;
+  color: var(--text-primary);
+  display: flex;
+  gap: 9px;
+}
+
+.ifog-task-records,
+.ifog-algorithm-list {
+  display: grid;
+  gap: 8px;
+}
+
+.ifog-task-record {
+  align-items: flex-start;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  gap: 10px;
+  padding: 11px 2px;
+}
+
+.ifog-task-record span,
+.ifog-history-row > span:first-child {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ifog-task-record small,
+.ifog-history-row small {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.ifog-config-fields {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ifog-config-fields label small {
+  color: var(--text-muted);
+  font-size: 0.74rem;
+}
+
+.ifog-provenance-note {
+  font-size: 0.84rem;
+  line-height: 1.55;
+  margin: 10px 0 0;
+}
+
+.ifog-execution-summary {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 18px 0;
+}
+
+.ifog-execution-summary > div {
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  display: grid;
+  gap: 6px;
+  padding: 11px;
+}
+
+.ifog-execution-summary small,
+.ifog-history-meta {
+  color: var(--text-muted);
+}
+
+.ifog-execution-status {
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: flex;
+  gap: 10px;
+  margin: 12px 0;
+  padding: 12px;
+}
+
+.ifog-execution-actions {
+  justify-content: flex-start;
+  margin-top: 16px;
+}
+
+.ifog-results {
+  display: grid;
+  gap: 14px;
+}
+
+.ifog-run-select {
+  min-width: min(320px, 44%);
+}
+
+.ifog-table-wrap {
+  overflow-x: auto;
+}
+
+.ifog-table {
+  border-collapse: collapse;
+  min-width: 720px;
+  width: 100%;
+}
+
+.ifog-table th,
+.ifog-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 10px 9px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.ifog-table th {
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.ifog-table td {
+  color: var(--text-primary);
+  font-size: 0.84rem;
+}
+
+.ifog-metric-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ifog-metric-card {
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+}
+
+.ifog-metric-card > span {
+  color: var(--text-muted);
+}
+
+.ifog-metric-value {
+  display: grid;
+  gap: 4px;
+}
+
+.ifog-metric-value small,
+.ifog-metric-card > small {
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.ifog-json {
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  max-height: 420px;
+  overflow: auto;
+  padding: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ifog-event-player {
+  display: grid;
+  gap: 12px;
+}
+
+.ifog-event-controls {
+  justify-content: flex-start;
+}
+
+.ifog-event-player input[type="range"] {
+  accent-color: var(--blue);
+  width: 100%;
+}
+
+.ifog-event-list {
+  display: grid;
+  gap: 6px;
+}
+
+.ifog-event-list > div {
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  display: grid;
+  gap: 4px;
+  padding: 9px 11px;
+}
+
+.ifog-event-list small {
+  color: var(--text-muted);
+}
+
+.ifog-export-card {
+  align-items: start;
+  display: grid;
+  gap: 10px;
+}
+
+.ifog-export-card p {
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.ifog-export-card details {
+  margin-top: 12px;
+}
+
+.ifog-history {
+  display: grid;
+  gap: 5px;
+}
+
+.ifog-history-row {
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  gap: 14px;
+  justify-content: space-between;
+  padding: 13px 4px;
+  width: 100%;
+}
+
+.ifog-history-row:hover {
+  background: var(--surface-low);
+}
+
+.ifog-history-row:disabled {
+  cursor: wait;
+}
+
+.ifog-history-meta {
+  align-items: flex-end;
+  display: grid;
+  flex: 0 0 auto;
+  font-size: 0.75rem;
+  gap: 4px;
+  text-align: right;
+}
+
+@media (max-width: 1050px) {
+  .ifog-topology-layout {
+    grid-template-columns: minmax(180px, 0.7fr) minmax(300px, 1.5fr);
+  }
+
+  .ifog-topology-inspector {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ifog-topology-inspector > .python-panel-heading,
+  .ifog-topology-inspector > .ifog-save-controls {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 720px) {
+  .ifog-workspace-heading,
+  .ifog-results-heading,
+  .ifog-section-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .ifog-overview-grid,
+  .ifog-config-layout,
+  .ifog-task-workspace,
+  .ifog-metric-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ifog-task-workspace > .ifog-capability-banner {
+    grid-column: auto;
+  }
+
+  .ifog-topology-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .ifog-topology-inspector {
+    grid-column: auto;
+    grid-template-columns: 1fr;
+  }
+
+  .ifog-topology-inspector > .python-panel-heading,
+  .ifog-topology-inspector > .ifog-save-controls {
+    grid-column: auto;
+  }
+
+  .ifog-topology-canvas {
+    height: 490px;
+  }
+
+  .ifog-config-fields,
+  .ifog-execution-summary,
+  .ifog-topology-validation {
+    grid-template-columns: 1fr;
+  }
+
+  .ifog-run-select {
+    min-width: 100%;
+    width: 100%;
+  }
+
+  .ifog-history-row {
+    align-items: flex-start;
+  }
+
+  .ifog-history-meta {
+    align-items: flex-end;
   }
 }

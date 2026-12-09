@@ -800,6 +800,71 @@ class VirtualFogLabTests(unittest.TestCase):
         self.assertTrue(results["anomaly_analysis"]["anomaly"])
         self.assertGreater(results["trend_analysis"]["slope_per_hour"], 0)
 
+    def test_python_topology_save_apply_list_and_delete(self):
+        nodes = self.lab.generate_nodes(
+            2, "heterogeneous", "low", availability_percent=100
+        )["nodes"]
+        response = self.client.post(
+            "/api/virtual-fog/topologies",
+            json={
+                "name": "Stage2 topology",
+                "nodes": nodes,
+                "links": [
+                    {
+                        "source": nodes[0]["node_id"],
+                        "target": nodes[1]["node_id"],
+                        "bandwidth_mbps": 100,
+                        "latency_ms": 5,
+                        "link_type": "configured",
+                    }
+                ],
+                "layout": {
+                    "nodes": {
+                        nodes[0]["node_id"]: {"x": 100, "y": 100},
+                        nodes[1]["node_id"]: {"x": 320, "y": 100},
+                    },
+                    "viewport": {"x": 0, "y": 0, "zoom": 1},
+                },
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.get_json())
+        topology = response.get_json()["topology"]
+        topology_id = topology["topology_id"]
 
-if __name__ == "__main__":
-    unittest.main()
+        listed = self.client.get("/api/virtual-fog/topologies")
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(listed.get_json()["topologies"][0]["topology_id"], topology_id)
+
+        applied = self.client.post(
+            f"/api/virtual-fog/topologies/{topology_id}/apply"
+        )
+        self.assertEqual(applied.status_code, 200)
+        self.assertEqual(len(applied.get_json()["nodes"]), 2)
+
+        deleted = self.client.delete(
+            f"/api/virtual-fog/topologies/{topology_id}"
+        )
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(deleted.get_json()["deleted_count"], 1)
+
+    def test_synthetic_workload_preview_is_unpersisted_and_fingerprinted(self):
+        response = self.client.post(
+            "/api/virtual-fog/workloads/synthetic/preview",
+            json={
+                "count": 12,
+                "profile": "industrial_iot",
+                "random_seed": 20261207,
+                "requirements": {},
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        preview = response.get_json()
+        self.assertEqual(preview["provenance"], "SYNTHETIC")
+        self.assertEqual(len(preview["tasks"]), 12)
+        self.assertTrue(preview["workload_fingerprint"])
+        self.assertTrue(
+            all(
+                task["synthetic_workload"]["sensor_observation_included"] is False
+                for task in preview["tasks"]
+            )
+        )
