@@ -212,6 +212,7 @@ export interface VirtualFogTask {
     memory_mb: number
     storage_mb: number
     network_payload_mb: number
+    network_bandwidth_mbps?: number
     estimated_processing_ms?: number
     payload_bytes?: number
     observation_count?: number
@@ -220,6 +221,19 @@ export interface VirtualFogTask {
     method: string
     calibration_status: 'not_calibrated'
     label: string
+  }
+  synthetic_workload?: {
+    label: 'SYNTHETIC'
+    profile: string
+    task_index: number
+    random_seed: number
+    feasibility_classification?: 'FEASIBLE' | 'RESOURCE_CONSTRAINED' | 'INFEASIBLE' | 'UNCLASSIFIED'
+    limiting_resources?: string[]
+    target_infeasible?: boolean
+    constraint_dimension?: string
+    generation_basis?: string
+    calibration_status: 'UNCALIBRATED'
+    sensor_observation_included: false
   }
   created_at: string
 }
@@ -236,11 +250,18 @@ export interface VirtualFogRun {
   repeat_index: number
   provenance: 'SIMULATED'
   task_count: number
+  submitted_task_count?: number
   accepted_task_count?: number
   successful_task_count: number
   completed_task_count?: number
   failed_task_count?: number
   rejected_task_count: number
+  pending_task_count?: number
+  acceptance_rate_percent?: number | null
+  rejection_rate_percent?: number | null
+  completion_rate_percent?: number | null
+  failure_rate_percent?: number | null
+  rejection_reason_counts?: Record<string, number>
   average_scheduling_overhead_ms: number | null
   average_processing_duration_ms?: number | null
   average_simulated_completion_time_ms?: number | null
@@ -297,8 +318,10 @@ export interface VirtualFogRun {
   node_recovery_count: number
   task_outcomes: Array<{
     task_id: string
-    status: 'COMPLETED' | 'REJECTED' | 'FAILED' | 'TIMED_OUT' | 'PLANNED' | 'NOT_SIMULATED'
+    status: 'COMPLETED' | 'REJECTED' | 'FAILED' | 'TIMED_OUT' | 'PENDING' | 'PLANNED' | 'NOT_SIMULATED'
     accepted?: boolean | null
+    rejection_reason?: string | null
+    rejection_reasons?: string[]
     assigned_node_id: string | null
     selected_node_id?: string | null
     admission_phase?: string | null
@@ -340,6 +363,7 @@ export interface VirtualFogRun {
     }
     sensor_gateway_device_id?: string
     workload_mapping?: Record<string, unknown>
+    synthetic_workload?: VirtualFogTask['synthetic_workload'] | null
     simulated_loop_delay_ms?: number | null
     simulated_cpu_execution_ms?: number | null
     host_resource_observations?: Record<string, unknown>
@@ -356,11 +380,18 @@ export interface VirtualFogAlgorithmSummary {
   repetition_count: number
   generated_task_count?: number
   task_count: number
+  submitted_task_count?: number
   accepted_task_count?: number
   successful_task_count: number
   completed_task_count?: number
   failed_task_count?: number
   rejected_task_count: number
+  pending_task_count?: number
+  acceptance_rate_percent?: number | null
+  rejection_rate_percent?: number | null
+  completion_rate_percent?: number | null
+  failure_rate_percent?: number | null
+  rejection_reason_counts?: Record<string, number>
   success_rate_percent: number | null
   average_scheduling_overhead_ms: number | null
   average_processing_duration_ms?: number | null
@@ -432,7 +463,9 @@ export interface VirtualFogExperiment {
     ifogsim2_revision?: string
     adapter_revision?: string
     placement_source?: string
+    workload_mode?: 'OPENAQ' | 'SYNTHETIC'
     synthetic_profile?: string
+    infeasible_task_percentage?: number
     workload_fingerprint?: string
     requirements: Record<string, number>
     failure_probability: number
@@ -537,9 +570,12 @@ export interface VirtualFogBenchmarkSummaryGroup {
   rejected_task_count: number | null
   completed_task_count: number | null
   failed_task_count: number | null
+  pending_task_count?: number | null
   acceptance_rate_percent: number | null
   rejection_rate_percent: number | null
   completion_rate_percent: number | null
+  failure_rate_percent?: number | null
+  rejection_reason_counts?: Record<string, number>
   placement_distribution: Record<string, number>
   admission_model: string | null
   placement_sources: string[]
@@ -577,6 +613,7 @@ export interface VirtualFogBenchmark {
     task_count: number
     workload_mode?: 'OPENAQ' | 'SYNTHETIC'
     synthetic_profile?: string | null
+    infeasible_task_percentage?: number | null
     scale_profiles?: Array<{
       profile_id: string
       name: string
@@ -1209,12 +1246,17 @@ export function previewSyntheticVirtualFogWorkload(configuration: {
   profile: 'balanced' | 'traffic_monitoring' | 'healthcare_monitoring' | 'industrial_iot'
   random_seed: number
   requirements: Record<string, number>
+  selected_node_ids?: string[]
+  ifogsim2_topology_id?: string
+  infeasible_task_percentage?: number
 }): Promise<{
   source_mode: 'virtual'
   provenance: 'SYNTHETIC'
   profile: string
   random_seed: number
   requirements: Record<string, number>
+  infeasible_task_percentage: number
+  feasibility_counts: Record<string, number>
   workload_fingerprint: string
   tasks: VirtualFogTask[]
 }> {
@@ -1269,8 +1311,24 @@ export function deleteIFogSim2Topology(topologyId: string): Promise<{
 
 export function getIFogSim2Tasks(
   signal?: AbortSignal,
+  limit = 500,
+  offset = 0,
 ): Promise<{ engine: 'ifogsim2'; tasks: VirtualFogTask[] }> {
-  return request('/api/ifogsim2/tasks?limit=500', { signal })
+  return request(`/api/ifogsim2/tasks?limit=${limit}&offset=${offset}`, { signal })
+}
+
+export async function getAllIFogSim2Tasks(
+  signal?: AbortSignal,
+): Promise<{ engine: 'ifogsim2'; tasks: VirtualFogTask[] }> {
+  const limit = 500
+  const tasks: VirtualFogTask[] = []
+  let offset = 0
+  while (true) {
+    const page = await getIFogSim2Tasks(signal, limit, offset)
+    tasks.push(...page.tasks)
+    if (page.tasks.length < limit) return { engine: 'ifogsim2', tasks }
+    offset += limit
+  }
 }
 
 export function runIFogSim2Experiment(configuration: {
@@ -1285,6 +1343,7 @@ export function runIFogSim2Experiment(configuration: {
   task_ids?: string[]
   task_count?: number
   synthetic_profile?: 'balanced' | 'traffic_monitoring' | 'healthcare_monitoring' | 'industrial_iot'
+  infeasible_task_percentage?: number
 }): Promise<{ engine: 'ifogsim2'; experiment: VirtualFogExperiment }> {
   return request('/api/ifogsim2/experiments', {
     method: 'POST',
@@ -1421,6 +1480,7 @@ export function startVirtualFogBenchmark(configuration: {
   workload_profile: 'selected_mix' | VirtualFogOperation
   workload_mode: 'openaq' | 'synthetic'
   synthetic_profile?: 'balanced' | 'traffic_monitoring' | 'healthcare_monitoring' | 'industrial_iot'
+  infeasible_task_percentage?: number
   scale_profiles: Array<{
     name: string
     task_count: number

@@ -57,7 +57,7 @@ The parser rejects unknown fields and requires:
 - `devices`: 1–100 unique devices, exactly one `cloud` root and the rest `edge`
 - `network_topology`: a connected parent-child tree with one shared bandwidth
   per source device, consistent with iFogSim2's device link model
-- `tasks`: 1–100 tasks with a sensor gateway, resource requirements, and
+- `tasks`: 1–500 tasks with a sensor gateway, resource requirements, and
   tuple/work sizes. In `openaq` mode, each task also requires an observation ID,
   source, value, unit, and ISO-8601 timestamp. In `synthetic` mode, tasks must
   instead contain an explicit `SYNTHETIC` workload descriptor with

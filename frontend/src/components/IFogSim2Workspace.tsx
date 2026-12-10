@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   deleteIFogSim2Topology,
+  clearVirtualFogTasks,
+  getAllIFogSim2Tasks,
   getIFogSim2Experiments,
   getIFogSim2Status,
-  getIFogSim2Tasks,
   getIFogSim2Topologies,
   getIFogSim2Experiment,
   getVirtualFogCsvUrl,
@@ -37,7 +38,7 @@ type WorkspaceTab =
   | 'history'
 
 type WorkloadMode = 'openaq' | 'synthetic'
-type ResultTab = 'summary' | 'placement' | 'tasks' | 'devices' | 'network' | 'energy' | 'events' | 'export'
+type ResultTab = 'summary' | 'performance' | 'placement' | 'tasks' | 'devices' | 'network' | 'energy' | 'events' | 'export'
 
 const algorithms: Array<{ id: Algorithm; label: string }> = [
   { id: 'round_robin', label: 'Round Robin' },
@@ -62,6 +63,7 @@ const tabs: Array<{ id: WorkspaceTab; label: string; icon: string }> = [
 
 const resultTabs: Array<{ id: ResultTab; label: string }> = [
   { id: 'summary', label: 'Summary' },
+  { id: 'performance', label: 'Performance' },
   { id: 'placement', label: 'Topology & Placement' },
   { id: 'tasks', label: 'Task Results' },
   { id: 'devices', label: 'Device Analysis' },
@@ -143,6 +145,39 @@ function ResultWorkspace({ experiment }: { experiment: VirtualFogExperiment }) {
   const nodeMetrics = Array.isArray(native.node_metrics)
     ? native.node_metrics.filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
     : []
+  const nativeMetricsByDevice = new Map(
+    nodeMetrics.map((item) => [String(item.device_id ?? ''), item]),
+  )
+  const topologyDevices = topology?.devices ?? []
+  const deviceRows = topologyDevices.map((device) => ({
+    device,
+    metrics: nativeMetricsByDevice.get(device.device_id),
+  }))
+  const energyByLayer = ['cloud', 'edge'].map((deviceType) => {
+    const records = deviceRows.filter(({ device }) => device.device_type === deviceType)
+    const completeRecords = records.filter(
+      ({ metrics }) => metrics?.energy_accounting_status === 'COMPLETE'
+        && typeof metrics.simulated_energy_joules === 'number',
+    )
+    return {
+      deviceType,
+      count: records.length,
+      energy: completeRecords.length === records.length && records.length > 0
+        ? completeRecords.reduce(
+          (total, { metrics }) => total + Number(metrics?.simulated_energy_joules),
+          0,
+        )
+        : null,
+      executionCost: records.length > 0 && records.every(
+        ({ metrics }) => typeof metrics?.simulated_execution_cost === 'number',
+      )
+        ? records.reduce(
+          (total, { metrics }) => total + Number(metrics?.simulated_execution_cost),
+          0,
+        )
+        : null,
+    }
+  })
 
   return (
     <section className="ifog-results panel">
@@ -178,27 +213,63 @@ function ResultWorkspace({ experiment }: { experiment: VirtualFogExperiment }) {
       {tab === 'summary' && (
         <>
           <div className="shared-metric-grid">
-            <MetricCard label="Tasks" value={run.task_count} detail={`${run.completed_task_count ?? run.successful_task_count} completed · ${run.rejected_task_count} rejected`} />
+            <MetricCard label="Tasks" value={run.task_count} detail={`${run.completed_task_count ?? run.successful_task_count} completed · ${run.rejected_task_count} rejected · ${run.failed_task_count ?? 0} failed · ${run.pending_task_count ?? 0} pending`} />
+            <MetricCard label="Submitted to Java" value={run.submitted_task_count ?? 0} detail="Tasks included in the Java adapter request" />
+            <MetricCard label="Acceptance rate" value={`${formatNumber(run.acceptance_rate_percent)}%`} detail={`${run.accepted_task_count ?? 0} accepted`} tone="success" />
+            <MetricCard label="Rejection rate" value={`${formatNumber(run.rejection_rate_percent)}%`} detail={Object.entries(run.rejection_reason_counts ?? {}).map(([reason, count]) => `${reason}: ${count}`).join(' · ') || 'No admission rejections'} tone="warning" />
+            <MetricCard label="Completion rate" value={`${formatNumber(run.completion_rate_percent)}%`} detail="Completed iFogSim2 tasks" tone="success" />
+            <MetricCard label="Failure rate" value={`${formatNumber(run.failure_rate_percent)}%`} detail={`${run.failed_task_count ?? 0} accepted tasks failed or timed out`} tone="danger" />
             <MetricCard label="Java simulation" value={run.simulation_status ?? 'Not run'} detail={run.host_java_process_duration_ms == null ? 'Java process duration unavailable' : `Java process ${formatNumber(run.host_java_process_duration_ms)} ms`} tone={run.simulation_status === 'completed' ? 'success' : 'warning'} />
             <MetricCard label="Scheduling overhead" value={`${formatNumber(run.average_scheduling_overhead_ms)} ms`} detail="FogFlow Python scheduler host time" />
             <MetricCard label="Placement source" value="FogFlow scheduler" detail="Java simulates the supplied placement plan" tone="info" />
           </div>
+          {experiment.configuration.workload_mode === 'OPENAQ' && run.rejected_task_count === 0 && (
+            <div className="ifog-capability-banner">
+              <strong>All tasks were eligible in this OpenAQ run</strong>
+              <p>
+                OpenAQ task requirements come from saved task records; the synthetic infeasible-task target does not alter them.
+                FogFlow correctly accepted all {run.accepted_task_count ?? run.task_count} tasks because the configured topology had eligible capacity.
+                To test resource-based rejection, select <strong>Synthetic workload descriptors</strong> under Tasks, set the infeasible target,
+                prepare the descriptors against this topology, and run them.
+              </p>
+            </div>
+          )}
           <div className="ifog-table-wrap">
             <table className="ifog-table">
-              <thead><tr><th>Algorithm</th><th>Status</th><th>Accepted</th><th>Rejected</th><th>Completed</th><th>Simulated makespan</th><th>Simulated loop delay</th></tr></thead>
+              <thead><tr><th>Algorithm</th><th>Status</th><th>Accepted</th><th>Rejected</th><th>Submitted to Java</th><th>Completed</th><th>Failed</th><th>Pending</th><th>Acceptance</th><th>Rejection</th><th>Completion</th><th>Failure</th><th>Simulated makespan</th><th>Simulated loop delay</th><th>Energy</th><th>Network usage</th><th>Execution cost</th></tr></thead>
               <tbody>{runs.map((item, index) => (
                 <tr key={`${item.algorithm}-${item.repeat_index}-${index}`}>
                   <td>{item.algorithm_label}</td><td>{item.simulation_status ?? 'not run'}</td>
-                  <td>{item.accepted_task_count ?? '—'}</td><td>{item.rejected_task_count}</td><td>{item.completed_task_count ?? item.successful_task_count}</td>
+                  <td>{item.accepted_task_count ?? '—'}</td><td>{item.rejected_task_count}</td><td>{item.submitted_task_count ?? 0}</td><td>{item.completed_task_count ?? item.successful_task_count}</td><td>{item.failed_task_count ?? 0}</td><td>{item.pending_task_count ?? 0}</td>
+                  <td>{item.acceptance_rate_percent?.toFixed(1) ?? '—'}%</td><td>{item.rejection_rate_percent?.toFixed(1) ?? '—'}%</td><td>{item.completion_rate_percent?.toFixed(1) ?? '—'}%</td><td>{item.failure_rate_percent?.toFixed(1) ?? '—'}%</td>
                   <td>{availability(item, 'simulated_makespan_ms').available ? `${formatNumber(metricValue(item, 'simulated_makespan_ms'))} ms` : 'Unavailable'}</td>
                   <td>{availability(item, 'average_loop_delay_ms').available ? `${formatNumber(metricValue(item, 'average_loop_delay_ms'))} ms` : 'Unavailable'}</td>
+                  <td>{availability(item, 'simulated_energy_joules').available ? `${formatNumber(metricValue(item, 'simulated_energy_joules'))} J` : availability(item, 'simulated_energy_joules').status}</td>
+                  <td>{availability(item, 'network_usage_byte_seconds').available ? `${formatNumber(metricValue(item, 'network_usage_byte_seconds'))} byte-s` : availability(item, 'network_usage_byte_seconds').status}</td>
+                  <td>{availability(item, 'simulated_execution_cost').available ? `${formatNumber(metricValue(item, 'simulated_execution_cost'))} configured units` : availability(item, 'simulated_execution_cost').status}</td>
                 </tr>
               ))}</tbody>
             </table>
           </div>
+          <p className="ifog-provenance-note">
+            Workload fingerprint: {experiment.configuration.workload_fingerprint ?? 'Not recorded'}.
+            Every algorithm in this experiment uses the same canonical task descriptors and topology snapshot.
+          </p>
           {experiment.errors?.map((error, index) => <p className="ifog-error" role="alert" key={`${error.code}-${index}`}>{error.algorithm ?? 'Run'}: {error.message}</p>)}
           <p className="ifog-provenance-note">Java timing and energy are simulator outputs. Scheduling overhead and Java process duration are separate host-side measurements. No unavailable metric is treated as zero.</p>
         </>
+      )}
+
+      {tab === 'performance' && (
+        <div className="ifog-metric-grid">
+          <article className="ifog-metric-card"><span>CloudSim elapsed time</span><MetricValue run={run} metric="simulated_clock_duration_seconds" /><small>Simulation clock seconds; distinct from host elapsed time.</small></article>
+          <article className="ifog-metric-card"><span>Java process wall time</span><strong>{run.host_java_process_duration_ms == null ? 'Unavailable' : `${formatNumber(run.host_java_process_duration_ms)} ms`}</strong><small>Host-side process measurement, not simulated time.</small></article>
+          <article className="ifog-metric-card"><span>Application loop delay · average</span><MetricValue run={run} metric="average_loop_delay_ms" /></article>
+          <article className="ifog-metric-card"><span>Tuple CPU execution · average</span><MetricValue run={run} metric="average_task_cpu_execution_ms" /></article>
+          <article className="ifog-metric-card"><span>Tuple CPU execution · minimum</span><MetricValue run={run} metric="minimum_task_cpu_execution_ms" /></article>
+          <article className="ifog-metric-card"><span>Tuple CPU execution · maximum</span><MetricValue run={run} metric="maximum_task_cpu_execution_ms" /></article>
+          <article className="ifog-metric-card"><span>Application makespan</span><MetricValue run={run} metric="simulated_makespan_ms" /><small>First emitted task tuple to final completed task loop.</small></article>
+        </div>
       )}
 
       {tab === 'placement' && (
@@ -218,8 +289,14 @@ function ResultWorkspace({ experiment }: { experiment: VirtualFogExperiment }) {
 
       {tab === 'tasks' && (
         <div className="ifog-table-wrap">
-          <table className="ifog-table"><thead><tr><th>Task</th><th>Operation</th><th>Status</th><th>Accepted</th><th>Selected device</th><th>Input</th><th>Reason</th></tr></thead>
-            <tbody>{run.task_outcomes.map((item) => <tr key={item.task_id}><td>{item.task_id}</td><td>{item.operation}</td><td>{item.status}</td><td>{item.accepted === null || item.accepted === undefined ? '—' : item.accepted ? 'Yes' : 'No'}</td><td>{item.selected_node_id ?? '—'}</td><td>{item.input_observation ? `${item.input_observation.value} ${item.input_observation.unit} · ${item.input_observation.source}` : 'Synthetic input'}</td><td>{item.error ?? item.explanation ?? '—'}</td></tr>)}</tbody>
+          <table className="ifog-table"><thead><tr><th>Task</th><th>Operation</th><th>Status</th><th>Accepted</th><th>Selected device</th><th>Requirements</th><th>Eligible devices</th><th>Input</th><th>Reason</th></tr></thead>
+            <tbody>{run.task_outcomes.map((item) => {
+              const requirements = item.resource_requirements ?? {}
+              const eligibleCount = Object.values(item.eligibility_decisions ?? {}).filter(
+                (decision) => decision.eligible,
+              ).length
+              return <tr key={item.task_id}><td>{item.task_id}</td><td>{item.operation}</td><td>{item.status}</td><td>{item.accepted === null || item.accepted === undefined ? '—' : item.accepted ? 'Yes' : 'No'}</td><td>{item.selected_node_id ?? '—'}</td><td>CPU {formatNumber(requirements.cpu_cores)} core · RAM {formatNumber(requirements.memory_mb)} MB · storage {formatNumber(requirements.storage_mb)} MB · bandwidth {formatNumber(requirements.network_bandwidth_mbps)} Mbps</td><td>{item.status === 'REJECTED' ? eligibleCount : '—'}</td><td>{item.input_observation ? `${item.input_observation.value} ${item.input_observation.unit} · ${item.input_observation.source}` : 'Synthetic input'}</td><td>{item.rejection_reason ?? item.error ?? item.explanation ?? '—'}</td></tr>
+            })}</tbody>
           </table>
         </div>
       )}
@@ -230,20 +307,44 @@ function ResultWorkspace({ experiment }: { experiment: VirtualFogExperiment }) {
             <tbody>{Object.entries(run.node_task_counts).map(([id, count]) => <tr key={id}><td>{id}</td><td>{count}</td><td>{formatNumber(run.node_cpu_utilization_percent[id])}{run.node_cpu_utilization_percent[id] == null ? '' : '%'}</td><td>{formatNumber(run.node_ram_utilization_percent[id])}{run.node_ram_utilization_percent[id] == null ? '' : '%'}</td></tr>)}</tbody>
           </table></div>
           {nodeMetrics.length > 0 && <pre className="ifog-json">{JSON.stringify(nodeMetrics, null, 2)}</pre>}
-          <p className="ifog-provenance-note">Device load is available only where the adapter reports it; scheduler distribution is not an iFogSim2 telemetry measurement.</p>
+          <p className="ifog-provenance-note">iFogSim2 does not currently expose sampled per-device CPU or RAM utilization in this adapter; those values are unavailable, not zero. Placed-task counts are FogFlow scheduler assignments, not simulator telemetry.</p>
+          {nodeMetrics.length > 0 && (
+            <div className="ifog-table-wrap">
+              <table className="ifog-table">
+                <thead><tr><th>Device</th><th>Layer</th><th>Energy</th><th>Energy status</th><th>Execution cost</th></tr></thead>
+                <tbody>{deviceRows.map(({ device, metrics }) => <tr key={device.device_id}>
+                  <td>{device.device_name}</td><td>{device.device_type === 'edge' ? 'Fog/Edge' : 'Cloud'}</td>
+                  <td>{formatNumber(metrics?.simulated_energy_joules)} J</td>
+                  <td>{String(metrics?.energy_accounting_status ?? 'UNAVAILABLE')}</td>
+                  <td>{formatNumber(metrics?.simulated_execution_cost)} configured units</td>
+                </tr>)}</tbody>
+              </table>
+              <table className="ifog-table">
+                <thead><tr><th>Layer</th><th>Devices</th><th>Complete energy total</th><th>Execution cost total</th><th>Cost metric status</th></tr></thead>
+                <tbody>{energyByLayer.map((item) => <tr key={item.deviceType}>
+                  <td>{item.deviceType === 'edge' ? 'Fog/Edge' : 'Cloud'}</td><td>{item.count}</td>
+                  <td>{item.energy == null ? 'Unavailable' : `${formatNumber(item.energy)} J`}</td>
+                  <td>{item.executionCost == null ? 'Unavailable' : `${formatNumber(item.executionCost)} configured units`}</td>
+                  <td>{availability(run, 'simulated_execution_cost').status}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>
+          )}
         </>
       )}
 
       {tab === 'network' && (
         <div className="ifog-metric-grid">
           <article className="ifog-metric-card"><span>Latency-weighted network usage</span><MetricValue run={run} metric="network_usage_byte_seconds" /><small>Unit: byte-seconds. This is not transferred bytes or throughput.</small></article>
+          <article className="ifog-metric-card"><span>Bytes transferred</span><strong>Unavailable</strong><small>The adapter exposes only the iFogSim2 NetworkUsageMonitor byte-second accumulator.</small></article>
+          <article className="ifog-metric-card"><span>Network delay</span><strong>Unavailable</strong><small>No independent per-task or per-link network-delay measurement is collected by this adapter.</small></article>
         </div>
       )}
 
       {tab === 'energy' && (
         <div className="ifog-metric-grid">
           <article className="ifog-metric-card"><span>Simulated energy</span><MetricValue run={run} metric="simulated_energy_joules" /><small>Configured iFogSim2 power model; not measured physical energy.</small></article>
-          <article className="ifog-metric-card"><span>Simulated execution cost</span><MetricValue run={run} metric="simulated_execution_cost" /><small>When present, the adapter’s final execution-cost interval may be incomplete.</small></article>
+          <article className="ifog-metric-card"><span>Simulated execution cost</span><MetricValue run={run} metric="simulated_execution_cost" /><small>Configured simulation cost units; the final cost interval may be incomplete.</small></article>
         </div>
       )}
 
@@ -288,9 +389,22 @@ export default function IFogSim2Workspace() {
   const [topologyDirty, setTopologyDirty] = useState(true)
   const [workloadMode, setWorkloadMode] = useState<WorkloadMode>('openaq')
   const [syntheticPreview, setSyntheticPreview] = useState<VirtualFogTask[]>([])
+  const [syntheticFeasibilityCounts, setSyntheticFeasibilityCounts] =
+    useState<Record<string, number>>({})
+  const [syntheticPreviewDetails, setSyntheticPreviewDetails] = useState<{
+    fingerprint: string
+    topologyId: string
+    taskCount: number
+    profile: string
+    randomSeed: number
+    infeasibleTaskPercentage: number
+    requirements: Record<string, number>
+  } | null>(null)
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([])
   const [taskCount, setTaskCount] = useState(10)
+  const [randomSelectionCount, setRandomSelectionCount] = useState(10)
   const [syntheticProfile, setSyntheticProfile] = useState<'balanced' | 'traffic_monitoring' | 'healthcare_monitoring' | 'industrial_iot'>('balanced')
+  const [infeasibleTaskPercentage, setInfeasibleTaskPercentage] = useState(15)
   const [operations, setOperations] = useState<Array<VirtualFogTask['operation']>>(['air_quality_classification'])
   const [selectedAlgorithms, setSelectedAlgorithms] = useState<Algorithm[]>(['least_loaded'])
   const [repetitions, setRepetitions] = useState(1)
@@ -313,6 +427,26 @@ export default function IFogSim2Workspace() {
     ? tasks.filter((task) => selectedTaskIds.includes(task.task_id))
     : syntheticPreview.filter((task) => selectedTaskIds.includes(task.task_id))
   const topologyErrors = useMemo(() => validateIFogSim2Topology(topology), [topology])
+  const syntheticResourceDistributions = useMemo(() => {
+    const summarize = (values: Array<number | undefined>) => {
+      const finiteValues = values.filter(
+        (value): value is number => typeof value === 'number' && Number.isFinite(value),
+      )
+      if (!finiteValues.length) return 'Unavailable'
+      const minimum = Math.min(...finiteValues)
+      const maximum = Math.max(...finiteValues)
+      const average = finiteValues.reduce((total, value) => total + value, 0) / finiteValues.length
+      return `min ${formatNumber(minimum)} · avg ${formatNumber(average)} · max ${formatNumber(maximum)}`
+    }
+    return {
+      cpu: summarize(syntheticPreview.map((task) => task.resource_estimate.cpu_cores)),
+      ram: summarize(syntheticPreview.map((task) => task.resource_estimate.memory_mb)),
+      storage: summarize(syntheticPreview.map((task) => task.resource_estimate.storage_mb)),
+      bandwidth: summarize(
+        syntheticPreview.map((task) => task.resource_estimate.network_bandwidth_mbps),
+      ),
+    }
+  }, [syntheticPreview])
   const currentTopology = topologies.find((item) => item.topology_id === activeTopologyId)
   const latestExperiments = history.slice(0, 5)
 
@@ -327,7 +461,7 @@ export default function IFogSim2Workspace() {
     Promise.allSettled([
       getIFogSim2Status(),
       getIFogSim2Topologies(),
-      getIFogSim2Tasks(),
+      getAllIFogSim2Tasks(),
       getIFogSim2Experiments(),
       getVirtualFogObservations(500, 0),
     ]).then((results) => {
@@ -392,11 +526,11 @@ export default function IFogSim2Workspace() {
         throw new Error('No persisted OpenAQ observations are available. Refresh OpenAQ observations from the Virtual Fog Lab before generating tasks.')
       }
       const generated = await generateVirtualFogTasks({
-        count: Math.min(taskCount, 100),
+        count: Math.min(taskCount, 500),
         operations,
         observations_per_task: 1,
       })
-      const refreshed = await getIFogSim2Tasks()
+      const refreshed = await getAllIFogSim2Tasks()
       setTasks(refreshed.tasks)
       const generatedIds = generated.tasks.map((task) => task.task_id)
       setSelectedTaskIds(generatedIds)
@@ -408,25 +542,106 @@ export default function IFogSim2Workspace() {
     }
   }
 
+  const selectRandomTasks = () => {
+    const seed = Number(randomSeed)
+    if (!Number.isInteger(seed) || seed < 0 || seed > 4_294_967_295) {
+      setError('Random seed must be a whole number between 0 and 4,294,967,295.')
+      setTab('configuration')
+      return
+    }
+    if (
+      !Number.isInteger(randomSelectionCount)
+      || randomSelectionCount < 1
+      || randomSelectionCount > Math.min(500, tasks.length)
+    ) {
+      setError(`Choose between 1 and ${Math.min(500, tasks.length)} saved tasks.`)
+      return
+    }
+    let state = seed >>> 0
+    const nextRandom = () => {
+      state = (Math.imul(1664525, state) + 1013904223) >>> 0
+      return state / 0x1_0000_0000
+    }
+    const shuffled = [...tasks]
+    for (let index = shuffled.length - 1; index > 0; index -= 1) {
+      const otherIndex = Math.floor(nextRandom() * (index + 1))
+      ;[shuffled[index], shuffled[otherIndex]] = [
+        shuffled[otherIndex],
+        shuffled[index],
+      ]
+    }
+    const selectedIds = new Set(
+      shuffled.slice(0, randomSelectionCount).map((task) => task.task_id),
+    )
+    setSelectedTaskIds(
+      tasks.filter((task) => selectedIds.has(task.task_id)).map((task) => task.task_id),
+    )
+    setError(null)
+    setNotice(
+      `Selected ${randomSelectionCount} saved tasks from ${tasks.length} using seed ${seed}.`,
+    )
+  }
+
+  const deleteAllTasks = async () => {
+    if (!tasks.length || !window.confirm(
+      `Delete all ${tasks.length} saved task records? Existing experiment history will remain.`,
+    )) {
+      return
+    }
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const result = await clearVirtualFogTasks()
+      setTasks([])
+      setSelectedTaskIds([])
+      setNotice(`${result.deleted_count} saved task record(s) deleted. Experiment history is preserved.`)
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : 'Could not delete saved tasks.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const previewSyntheticTasks = async () => {
+    if (!activeTopologyId || topologyDirty) {
+      setError('Save the current topology before preparing topology-aware synthetic tasks.')
+      setTab('topology')
+      return
+    }
     setBusy(true)
     setError(null)
     setNotice(null)
     try {
       const seed = Number(randomSeed)
+      const requirements = Object.fromEntries(
+        Object.entries(requirementInputs)
+          .filter(([, value]) => value.trim() !== '')
+          .map(([key, value]) => [key, Number(value)]),
+      )
       const preview = await previewSyntheticVirtualFogWorkload({
-        count: Math.min(taskCount, 100),
+        count: Math.min(taskCount, 500),
         profile: syntheticProfile,
-        random_seed: Number.isInteger(seed) && seed >= 0 ? seed : 20261209,
-        requirements: Object.fromEntries(
-          Object.entries(requirementInputs)
-            .filter(([, value]) => value.trim() !== '')
-            .map(([key, value]) => [key, Number(value)]),
-        ),
+        random_seed: seed,
+        requirements,
+        ifogsim2_topology_id: activeTopologyId,
+        infeasible_task_percentage: infeasibleTaskPercentage,
       })
       setSyntheticPreview(preview.tasks)
+      setSyntheticFeasibilityCounts(preview.feasibility_counts)
+      setSyntheticPreviewDetails({
+        fingerprint: preview.workload_fingerprint,
+        topologyId: activeTopologyId,
+        taskCount: preview.tasks.length,
+        profile: syntheticProfile,
+        randomSeed: seed,
+        infeasibleTaskPercentage,
+        requirements,
+      })
       setSelectedTaskIds(preview.tasks.map((task) => task.task_id))
-      setNotice(`Prepared ${preview.tasks.length} synthetic task descriptors (${preview.workload_fingerprint.slice(0, 12)}…). No sensor observations were created or persisted.`)
+      setNotice(
+        `Prepared ${preview.tasks.length} synthetic task descriptors; ${preview.feasibility_counts.INFEASIBLE ?? 0} are topology-infeasible (${preview.workload_fingerprint.slice(0, 12)}…). No sensor observations were created or persisted.`,
+      )
     } catch (previewError) {
       setError(previewError instanceof Error ? previewError.message : 'Could not prepare synthetic task descriptors.')
     } finally {
@@ -458,6 +673,32 @@ export default function IFogSim2Workspace() {
       setError('Select or prepare at least one task.')
       setTab('tasks')
       return
+    }
+    if (selectedTaskIds.length > 500) {
+      setError('An iFogSim2 simulation can include at most 500 tasks.')
+      setTab('tasks')
+      return
+    }
+    if (workloadMode === 'synthetic') {
+      const currentSeed = Number(randomSeed)
+      const currentRequirements = Object.fromEntries(
+        Object.entries(requirementInputs)
+          .filter(([, value]) => value.trim() !== '')
+          .map(([key, value]) => [key, Number(value)]),
+      )
+      const previewMatchesRun = syntheticPreviewDetails
+        && syntheticPreviewDetails.topologyId === activeTopologyId
+        && syntheticPreviewDetails.taskCount === taskCount
+        && syntheticPreviewDetails.taskCount === selectedTaskIds.length
+        && syntheticPreviewDetails.profile === syntheticProfile
+        && syntheticPreviewDetails.randomSeed === currentSeed
+        && syntheticPreviewDetails.infeasibleTaskPercentage === infeasibleTaskPercentage
+        && JSON.stringify(syntheticPreviewDetails.requirements) === JSON.stringify(currentRequirements)
+      if (!previewMatchesRun) {
+        setError('Synthetic workload settings changed after preview. Prepare the descriptors again before running.')
+        setTab('tasks')
+        return
+      }
     }
     const seed = Number(randomSeed)
     if (!Number.isInteger(seed) || seed < 0 || seed > 4_294_967_295) {
@@ -497,8 +738,18 @@ export default function IFogSim2Workspace() {
         workload_mode: workloadMode,
         ...(workloadMode === 'openaq'
           ? { task_ids: selectedTaskIds }
-          : { task_count: selectedTaskIds.length, synthetic_profile: syntheticProfile }),
+          : {
+              task_count: selectedTaskIds.length,
+              synthetic_profile: syntheticProfile,
+              infeasible_task_percentage: infeasibleTaskPercentage,
+            }),
       })
+      if (
+        workloadMode === 'synthetic'
+        && result.experiment.configuration.workload_fingerprint !== syntheticPreviewDetails?.fingerprint
+      ) {
+        setError('The executed synthetic workload fingerprint differed from the preview. Review the saved run before comparing results.')
+      }
       setExperiment(result.experiment)
       const refreshed = await refreshHistory()
       setHistory(refreshed)
@@ -536,6 +787,10 @@ export default function IFogSim2Workspace() {
   }
 
   const toggleTask = (taskId: string) => {
+    if (!selectedTaskIds.includes(taskId) && selectedTaskIds.length >= 500) {
+      setError('An iFogSim2 simulation can include at most 500 tasks.')
+      return
+    }
     setSelectedTaskIds((current) => current.includes(taskId)
       ? current.filter((id) => id !== taskId)
       : [...current, taskId])
@@ -590,7 +845,7 @@ export default function IFogSim2Workspace() {
               <span className="section-label">Adapter capabilities</span>
               <ul>
                 <li>1–100 Cloud/edge devices; one connected parent-child tree.</li>
-                <li>1–100 tasks per run, with resource and payload inputs.</li>
+                <li>1–500 tasks per run, with resource and payload inputs.</li>
                 <li>One-shot sensors and completion actuator are created internally.</li>
                 <li>No configurable application-module graph or packet-level stream.</li>
               </ul>
@@ -634,7 +889,7 @@ export default function IFogSim2Workspace() {
               setWorkloadMode(next)
               setSelectedTaskIds(next === 'openaq' ? [] : syntheticPreview.map((task) => task.task_id))
             }}><option value="openaq">Persisted OpenAQ-derived tasks</option><option value="synthetic">Synthetic workload descriptors</option></select></label>
-            <label className="ifog-field"><span>Task count (1–100)</span><input type="number" min="1" max="100" step="1" value={taskCount} onChange={(event) => setTaskCount(Number(event.target.value))} /></label>
+            <label className="ifog-field"><span>Task count (1–500)</span><input type="number" min="1" max="500" step="1" value={taskCount} onChange={(event) => setTaskCount(Number(event.target.value))} /></label>
             {workloadMode === 'openaq' ? (
               <>
                 <fieldset className="ifog-operation-list"><legend>Task operation</legend>
@@ -646,25 +901,86 @@ export default function IFogSim2Workspace() {
                     ['sensor_data_processing', 'Sensor data processing'],
                   ] as const).map(([value, label]) => <label key={value}><input type="checkbox" checked={operations.includes(value)} onChange={() => setOperations((current) => current.includes(value) ? current.filter((item) => item !== value) : [...current, value])} />{label}</label>)}
                 </fieldset>
-                <button type="button" className="button button-primary" disabled={busy || !operations.length || taskCount < 1 || taskCount > 100} onClick={() => void generateOpenAqTasks()}>Generate tasks from stored observations</button>
+                <button type="button" className="button button-primary" disabled={busy || !operations.length || taskCount < 1 || taskCount > 500} onClick={() => void generateOpenAqTasks()}>Generate tasks from stored observations</button>
                 <small>{observationsCount} persisted observations available. No sensor values are fabricated by this workspace.</small>
               </>
             ) : (
               <>
                 <label className="ifog-field"><span>Synthetic profile</span><select value={syntheticProfile} onChange={(event) => setSyntheticProfile(event.target.value as typeof syntheticProfile)}><option value="balanced">Balanced</option><option value="traffic_monitoring">Traffic monitoring</option><option value="healthcare_monitoring">Healthcare monitoring</option><option value="industrial_iot">Industrial IoT</option></select></label>
-                <button type="button" className="button button-primary" disabled={busy || taskCount < 1 || taskCount > 100} onClick={() => void previewSyntheticTasks()}>Prepare synthetic task descriptors</button>
-                <small>Preview is deterministic for the selected seed, uncalibrated, and not stored as sensor observations.</small>
+                <label className="ifog-field"><span>Target infeasible (%)</span><input type="number" min="0" max="100" value={infeasibleTaskPercentage} onChange={(event) => setInfeasibleTaskPercentage(Number(event.target.value))} /></label>
+                <button type="button" className="button button-primary" disabled={busy || taskCount < 1 || taskCount > 500} onClick={() => void previewSyntheticTasks()}>Prepare synthetic task descriptors</button>
+                <small>Preview is deterministic for the selected seed and saved topology. The infeasible target is a generation target, not a forced rejection count; final admission is determined by the scheduler. Requirements are synthetic, uncalibrated, and not sensor observations.</small>
               </>
             )}
           </section>
           <section className="panel ifog-task-list">
-            <div className="ifog-section-heading"><div><span className="section-label">Available task records</span><h2>{selectedTaskIds.length} selected</h2></div><button type="button" className="button button-secondary" disabled={workloadMode === 'synthetic'} onClick={() => setSelectedTaskIds(selectedTasks.length ? [] : tasks.map((task) => task.task_id))}>Toggle all</button></div>
+            <div className="ifog-section-heading">
+              <div><span className="section-label">Available task records</span><h2>{selectedTaskIds.length} selected</h2></div>
+              <div className="ifog-task-actions">
+                {workloadMode === 'openaq' && (
+                  <>
+                    <label className="ifog-task-sample-count">
+                      <span>Random sample</span>
+                      <input
+                        type="number"
+                        min="1"
+                        max={Math.min(500, tasks.length)}
+                        value={randomSelectionCount}
+                        onChange={(event) => setRandomSelectionCount(Number(event.target.value))}
+                        aria-label="Number of saved tasks to select randomly"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="button button-secondary"
+                      disabled={busy || !tasks.length || randomSelectionCount < 1 || randomSelectionCount > Math.min(500, tasks.length)}
+                      onClick={selectRandomTasks}
+                    >
+                      Select random
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-secondary"
+                      disabled={busy || !tasks.length}
+                      onClick={() => void deleteAllTasks()}
+                    >
+                      Delete all saved
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  disabled={workloadMode === 'synthetic' || !tasks.length}
+                  onClick={() => setSelectedTaskIds(selectedTasks.length ? [] : tasks.slice(0, 500).map((task) => task.task_id))}
+                >
+                  {tasks.length > 500 ? 'Select first 500' : 'Toggle all'}
+                </button>
+              </div>
+            </div>
+            {workloadMode === 'synthetic' && syntheticPreview.length > 0 && (
+              <div className="ifog-capability-banner">
+                <strong>Workload preview · {syntheticPreview.length} deterministic synthetic tasks</strong>
+                <p>
+                  Feasible {syntheticFeasibilityCounts.FEASIBLE ?? 0}
+                  {' · '}resource-constrained {syntheticFeasibilityCounts.RESOURCE_CONSTRAINED ?? 0}
+                  {' · '}infeasible {syntheticFeasibilityCounts.INFEASIBLE ?? 0}
+                </p>
+                <ul>
+                  <li>CPU cores: {syntheticResourceDistributions.cpu}</li>
+                  <li>RAM MB: {syntheticResourceDistributions.ram}</li>
+                  <li>Storage MB: {syntheticResourceDistributions.storage}</li>
+                  <li>Required bandwidth: {syntheticResourceDistributions.bandwidth} Mbps (scheduler admission only)</li>
+                </ul>
+                <small>Preview fingerprint: {syntheticPreviewDetails?.fingerprint}</small>
+              </div>
+            )}
             {!(workloadMode === 'openaq' ? tasks : syntheticPreview).length ? <EmptyState title="No task inputs prepared" description={workloadMode === 'openaq' ? 'Generate tasks from persisted OpenAQ observations to continue.' : 'Prepare a synthetic preview to continue.'} /> : (
               <div className="ifog-task-records">{(workloadMode === 'openaq' ? tasks : syntheticPreview).map((task) => (
                 <label className="ifog-task-record" key={task.task_id}>
                   <input type="checkbox" checked={selectedTaskIds.includes(task.task_id)} disabled={workloadMode === 'synthetic'} onChange={() => toggleTask(task.task_id)} />
                   <span><strong>{task.operation}</strong><small>{task.task_id} · CPU {task.resource_estimate.cpu_cores} core · RAM {task.resource_estimate.memory_mb} MB · payload {task.resource_estimate.network_payload_mb} MB</small>
-                    <small>{workloadMode === 'openaq' ? `${task.source_observation.value} ${task.source_observation.unit} · ${task.source_observation.source} · ${task.source_observation.timestamp_utc}` : 'Synthetic · uncalibrated · no sensor observation'}</small>
+                    <small>{workloadMode === 'openaq' ? `${task.source_observation.value} ${task.source_observation.unit} · ${task.source_observation.source} · ${task.source_observation.timestamp_utc}` : `Synthetic · ${task.synthetic_workload?.feasibility_classification ?? 'unclassified'} · uncalibrated · no sensor observation${task.synthetic_workload?.limiting_resources?.length ? ` · limiting: ${task.synthetic_workload.limiting_resources.join(', ')}` : ''}`}</small>
                   </span>
                 </label>
               ))}</div>

@@ -229,6 +229,7 @@ def run_ifogsim2_workspace_experiment():
         "task_ids",
         "task_count",
         "synthetic_profile",
+        "infeasible_task_percentage",
     }
     if set(body) - allowed:
         raise SimulationError("Experiment contains unsupported iFogSim2 configuration fields.")
@@ -278,17 +279,19 @@ def run_ifogsim2_workspace_experiment():
     }
     if normalized_requirements.get("cpu_cores", 0) > 1:
         raise SimulationError("The adapter supports at most one CPU core per task.")
+    topology_config = saved_topology["topology"]
+    scheduler_device_nodes = scheduler_nodes(topology_config)
     workload_mode = body.get("workload_mode", "openaq")
     preview = None
     if workload_mode == "openaq":
         task_ids = body.get("task_ids")
         if (
             not isinstance(task_ids, list)
-            or not 1 <= len(task_ids) <= 100
+            or not 1 <= len(task_ids) <= 500
             or any(not isinstance(task_id, str) or not task_id for task_id in task_ids)
             or len(task_ids) != len(set(task_ids))
         ):
-            raise SimulationError("OpenAQ experiments require 1 to 100 unique saved task IDs.")
+            raise SimulationError("OpenAQ experiments require 1 to 500 unique saved task IDs.")
         tasks = database.get_virtual_fog_tasks(task_ids)
         if len(tasks) != len(task_ids):
             raise SimulationError("One or more selected OpenAQ tasks were not found.", 404)
@@ -296,18 +299,21 @@ def run_ifogsim2_workspace_experiment():
         if "task_ids" in body:
             raise SimulationError("Synthetic experiments must not include saved task IDs.")
         preview = _virtual_fog_benchmarks().preview_synthetic_workload(
-            count=_ifog_integer(body.get("task_count"), "task_count", 1, 100),
+            count=_ifog_integer(body.get("task_count"), "task_count", 1, 500),
             profile=body.get("synthetic_profile", "balanced"),
             random_seed=random_seed,
             requirements=normalized_requirements,
+            capacity_nodes=scheduler_device_nodes,
+            infeasible_task_percentage=body.get(
+                "infeasible_task_percentage", 15
+            ),
+            max_task_cpu_cores=1.0,
         )
         tasks = preview["tasks"]
         task_ids = [task["task_id"] for task in tasks]
     else:
         raise SimulationError("workload_mode must be openaq or synthetic.")
 
-    topology_config = saved_topology["topology"]
-    scheduler_device_nodes = scheduler_nodes(topology_config)
     scheduler_requirements = (
         normalized_requirements if workload_mode == "openaq" else {}
     )
@@ -346,6 +352,9 @@ def run_ifogsim2_workspace_experiment():
     if preview is not None:
         experiment["configuration"]["workload_mode"] = "SYNTHETIC"
         experiment["configuration"]["synthetic_profile"] = preview["profile"]
+        experiment["configuration"]["infeasible_task_percentage"] = preview[
+            "infeasible_task_percentage"
+        ]
         experiment["configuration"]["workload_fingerprint"] = preview[
             "workload_fingerprint"
         ]
@@ -727,14 +736,61 @@ def get_virtual_fog_algorithms():
 @api.post("/virtual-fog/workloads/synthetic/preview")
 def preview_synthetic_virtual_fog_workload():
     body = _json_object()
-    allowed = {"count", "profile", "random_seed", "requirements"}
+    allowed = {
+        "count",
+        "profile",
+        "random_seed",
+        "requirements",
+        "selected_node_ids",
+        "ifogsim2_topology_id",
+        "infeasible_task_percentage",
+    }
     if set(body) - allowed:
         raise SimulationError("Synthetic workload preview contains unsupported fields.")
+    if "selected_node_ids" in body and "ifogsim2_topology_id" in body:
+        raise SimulationError(
+            "Select either virtual nodes or an iFogSim2 topology for workload feasibility."
+        )
+    capacity_nodes = None
+    max_task_cpu_cores = None
+    database = current_app.extensions["fogflow_database"]
+    if "selected_node_ids" in body:
+        selected_node_ids = body["selected_node_ids"]
+        if (
+            not isinstance(selected_node_ids, list)
+            or not 1 <= len(selected_node_ids) <= 20
+            or any(not isinstance(node_id, str) or not node_id for node_id in selected_node_ids)
+            or len(set(selected_node_ids)) != len(selected_node_ids)
+        ):
+            raise SimulationError(
+                "selected_node_ids must contain 1 to 20 unique virtual node IDs."
+            )
+        all_nodes = {
+            node["node_id"]: node for node in database.list_virtual_fog_nodes()
+        }
+        if any(node_id not in all_nodes for node_id in selected_node_ids):
+            raise SimulationError("One or more selected virtual devices were not found.", 404)
+        capacity_nodes = [all_nodes[node_id] for node_id in selected_node_ids]
+    elif "ifogsim2_topology_id" in body:
+        topology_id = body["ifogsim2_topology_id"]
+        if not isinstance(topology_id, str) or not topology_id:
+            raise SimulationError("ifogsim2_topology_id must be a saved topology ID.")
+        topology = database.get_ifogsim2_topology(topology_id)
+        if topology is None:
+            raise SimulationError("iFogSim2 topology not found.", 404)
+        capacity_nodes = scheduler_nodes(topology["topology"])
+        max_task_cpu_cores = 1.0
+    percentage_default = 15 if capacity_nodes is not None else 0
     preview = _virtual_fog_benchmarks().preview_synthetic_workload(
         count=body.get("count"),
         profile=body.get("profile", "balanced"),
         random_seed=body.get("random_seed", 20261207),
         requirements=body.get("requirements", {}),
+        capacity_nodes=capacity_nodes,
+        infeasible_task_percentage=body.get(
+            "infeasible_task_percentage", percentage_default
+        ),
+        max_task_cpu_cores=max_task_cpu_cores,
     )
     return jsonify(**preview)
 
@@ -875,9 +931,12 @@ def export_virtual_fog_benchmark_summary(benchmark_id: str):
         "rejected_task_count",
         "completed_task_count",
         "failed_task_count",
+        "pending_task_count",
         "acceptance_rate_percent",
         "rejection_rate_percent",
         "completion_rate_percent",
+        "failure_rate_percent",
+        "rejection_reason_counts",
         "placement_distribution",
         "admission_model",
         "placement_sources",
@@ -936,6 +995,7 @@ def export_virtual_fog_benchmark_summary(benchmark_id: str):
                     "rejected_task_count": group.get("rejected_task_count"),
                     "completed_task_count": group.get("completed_task_count"),
                     "failed_task_count": group.get("failed_task_count"),
+                    "pending_task_count": group.get("pending_task_count"),
                     "acceptance_rate_percent": group.get(
                         "acceptance_rate_percent"
                     ),
@@ -944,6 +1004,11 @@ def export_virtual_fog_benchmark_summary(benchmark_id: str):
                     ),
                     "completion_rate_percent": group.get(
                         "completion_rate_percent"
+                    ),
+                    "failure_rate_percent": group.get("failure_rate_percent"),
+                    "rejection_reason_counts": json.dumps(
+                        group.get("rejection_reason_counts", {}),
+                        sort_keys=True,
                     ),
                     "placement_distribution": json.dumps(
                         group.get("placement_distribution", {}),
@@ -1021,6 +1086,12 @@ def export_virtual_fog_benchmark_runs(benchmark_id: str):
         "rejected_task_count",
         "completed_task_count",
         "failed_task_count",
+        "pending_task_count",
+        "acceptance_rate_percent",
+        "rejection_rate_percent",
+        "completion_rate_percent",
+        "failure_rate_percent",
+        "rejection_reason_counts",
         "average_scheduling_overhead_ms",
         "average_processing_duration_ms",
         "measured_wall_duration_ms",
@@ -1105,6 +1176,19 @@ def export_virtual_fog_benchmark_runs(benchmark_id: str):
                 "rejected_task_count": run.get("rejected_task_count"),
                 "completed_task_count": run.get("completed_task_count"),
                 "failed_task_count": run.get("failed_task_count"),
+                "pending_task_count": run.get("pending_task_count"),
+                "acceptance_rate_percent": run.get(
+                    "acceptance_rate_percent"
+                ),
+                "rejection_rate_percent": run.get("rejection_rate_percent"),
+                "completion_rate_percent": run.get(
+                    "completion_rate_percent"
+                ),
+                "failure_rate_percent": run.get("failure_rate_percent"),
+                "rejection_reason_counts": json.dumps(
+                    run.get("rejection_reason_counts", {}),
+                    sort_keys=True,
+                ),
                 "average_scheduling_overhead_ms": run.get(
                     "average_scheduling_overhead_ms"
                 ),

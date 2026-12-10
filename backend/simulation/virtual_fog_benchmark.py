@@ -29,6 +29,7 @@ from simulation.scheduler import (
     PSO_ITERATIONS,
     PSO_PARTICLE_COUNT,
     WEIGHTED_ROUND_ROBIN_SCALE,
+    resource_ineligibility_reason,
     validate_weights,
 )
 from simulation.ifogsim2_engine import PINNED_IFOGSIM2_REVISION
@@ -110,6 +111,7 @@ _SYNTHETIC_PROFILES = {
         "memory_mb": (64, 256),
         "storage_mb": (1, 16),
         "network_payload_mb": (0.01, 0.25),
+        "network_bandwidth_mbps": (0.5, 5),
         "estimated_processing_ms": (10, 100),
     },
     "traffic_monitoring": {
@@ -117,6 +119,7 @@ _SYNTHETIC_PROFILES = {
         "memory_mb": (64, 384),
         "storage_mb": (1, 32),
         "network_payload_mb": (0.02, 0.5),
+        "network_bandwidth_mbps": (1, 20),
         "estimated_processing_ms": (20, 150),
     },
     "healthcare_monitoring": {
@@ -124,6 +127,7 @@ _SYNTHETIC_PROFILES = {
         "memory_mb": (128, 512),
         "storage_mb": (2, 32),
         "network_payload_mb": (0.005, 0.2),
+        "network_bandwidth_mbps": (0.5, 10),
         "estimated_processing_ms": (15, 120),
     },
     "industrial_iot": {
@@ -131,8 +135,16 @@ _SYNTHETIC_PROFILES = {
         "memory_mb": (64, 512),
         "storage_mb": (4, 64),
         "network_payload_mb": (0.05, 1.0),
+        "network_bandwidth_mbps": (2, 50),
         "estimated_processing_ms": (25, 200),
     },
+}
+
+_RESOURCE_CAPACITY_FIELDS = {
+    "cpu_cores": "cpu_available_cores",
+    "memory_mb": "ram_available_mb",
+    "storage_mb": "storage_available_mb",
+    "network_bandwidth_mbps": "bandwidth_available_mbps",
 }
 
 
@@ -157,6 +169,9 @@ def _synthetic_tasks(
     profile: str,
     seed: int,
     requirements: dict[str, float],
+    capacity_nodes: list[dict[str, Any]] | None = None,
+    infeasible_task_percentage: float = 0.0,
+    max_task_cpu_cores: float | None = None,
 ) -> list[dict[str, Any]]:
     ranges = _SYNTHETIC_PROFILES[profile]
     rng = random.Random(seed)
@@ -169,6 +184,9 @@ def _synthetic_tasks(
             "network_payload_mb": round(
                 rng.uniform(*ranges["network_payload_mb"]), 8
             ),
+            "network_bandwidth_mbps": round(
+                rng.uniform(*ranges["network_bandwidth_mbps"]), 6
+            ),
             "estimated_processing_ms": round(
                 rng.uniform(*ranges["estimated_processing_ms"]), 6
             ),
@@ -178,6 +196,7 @@ def _synthetic_tasks(
             "memory_mb",
             "storage_mb",
             "network_payload_mb",
+            "network_bandwidth_mbps",
         ):
             if field in requirements:
                 estimate[field] = requirements[field]
@@ -194,12 +213,244 @@ def _synthetic_tasks(
                     "task_index": index + 1,
                     "random_seed": seed,
                     "resource_estimate": copy.deepcopy(estimate),
+                    "feasibility_classification": "UNCLASSIFIED",
+                    "limiting_resources": [],
+                    "target_infeasible": False,
                     "calibration_status": "UNCALIBRATED",
                     "sensor_observation_included": False,
                 },
                 "resource_estimate": estimate,
             }
         )
+
+    if capacity_nodes is None:
+        return tasks
+
+    empty_reservations = {
+        "cpu_cores": 0.0,
+        "memory_mb": 0.0,
+        "storage_mb": 0.0,
+        "bandwidth_mbps": 0.0,
+    }
+    capacity_profiles = [
+        {
+            "node_id": node["node_id"],
+            "resources": VirtualFogLab._available_resources(
+                node["config"], empty_reservations
+            ),
+        }
+        for node in capacity_nodes
+    ]
+    online_profiles = [
+        item for item in capacity_profiles if item["resources"]["online"]
+    ]
+    target_infeasible_count = math.floor(
+        count * infeasible_task_percentage / 100 + 0.5
+    )
+    infeasible_indexes = set(rng.sample(range(count), target_infeasible_count))
+    remaining_indexes = [
+        index for index in range(count) if index not in infeasible_indexes
+    ]
+
+    def task_requirements(estimate: dict[str, Any]) -> dict[str, float]:
+        return {
+            "cpu_cores": estimate["cpu_cores"],
+            "memory_mb": estimate["memory_mb"],
+            "storage_mb": estimate["storage_mb"],
+            "network_payload_mb": estimate["network_payload_mb"],
+            "network_bandwidth_mbps": estimate["network_bandwidth_mbps"],
+        }
+
+    pinned = {
+        name: value
+        for name, value in requirements.items()
+        if name in {*_RESOURCE_CAPACITY_FIELDS, "network_payload_mb"}
+    }
+    pinned_candidates = [
+        item
+        for item in online_profiles
+        if resource_ineligibility_reason(pinned, item["resources"]) is None
+    ]
+
+    def best_anchor(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
+        if not candidates:
+            return None
+        maximums = {
+            field: max(
+                item["resources"][capacity_field] for item in candidates
+            )
+            for field, capacity_field in _RESOURCE_CAPACITY_FIELDS.items()
+        }
+        return max(
+            candidates,
+            key=lambda item: (
+                sum(
+                    item["resources"][capacity_field] / maximums[field]
+                    for field, capacity_field in _RESOURCE_CAPACITY_FIELDS.items()
+                    if maximums[field] > 0
+                ),
+                item["node_id"],
+            ),
+        )
+
+    def clamp_to_node(
+        estimate: dict[str, Any], node_profile: dict[str, Any]
+    ) -> None:
+        resources = node_profile["resources"]
+        for field, capacity_field in _RESOURCE_CAPACITY_FIELDS.items():
+            if field not in requirements:
+                estimate[field] = min(
+                    estimate[field], resources[capacity_field]
+                )
+        if (
+            "network_payload_mb" not in requirements
+            and resources["bandwidth_available_mbps"] <= 0
+        ):
+            estimate["network_payload_mb"] = 0.0
+
+    def classify(estimate: dict[str, Any]) -> tuple[str, list[str]]:
+        if not online_profiles:
+            return "INFEASIBLE", ["No eligible connected node"]
+        fit_count = 0
+        limiting_resources = []
+        for item in online_profiles:
+            reason = resource_ineligibility_reason(
+                task_requirements(estimate), item["resources"]
+            )
+            if reason is None:
+                fit_count += 1
+            elif reason not in limiting_resources:
+                limiting_resources.append(reason)
+        if fit_count == 0:
+            return "INFEASIBLE", limiting_resources
+        if fit_count < len(online_profiles):
+            return "RESOURCE_CONSTRAINED", limiting_resources
+        return "FEASIBLE", []
+
+    anchor = best_anchor(pinned_candidates)
+    if anchor is not None:
+        for task in tasks:
+            clamp_to_node(task["resource_estimate"], anchor)
+
+    mutable_fields = [
+        field
+        for field in _RESOURCE_CAPACITY_FIELDS
+        if field not in requirements
+        and (
+            field != "cpu_cores"
+            or max_task_cpu_cores is None
+            or max(
+                (
+                    item["resources"][
+                        _RESOURCE_CAPACITY_FIELDS[field]
+                    ]
+                    for item in online_profiles
+                ),
+                default=0,
+            ) < max_task_cpu_cores
+        )
+    ]
+    if online_profiles and target_infeasible_count and not mutable_fields:
+        existing_infeasible = sum(
+            classify(task["resource_estimate"])[0] == "INFEASIBLE"
+            for task in tasks
+        )
+        if existing_infeasible < target_infeasible_count:
+            raise ProviderError(
+                "virtual_fog_benchmark",
+                "The requested infeasible-task percentage cannot be generated because all resource requirements are explicitly overridden.",
+                400,
+            )
+
+    constrained_candidates = [
+        (field, item)
+        for field in mutable_fields
+        for item in pinned_candidates
+        if any(
+            other["resources"][_RESOURCE_CAPACITY_FIELDS[field]]
+            < item["resources"][_RESOURCE_CAPACITY_FIELDS[field]]
+            for other in online_profiles
+        )
+        and (
+            max_task_cpu_cores is None
+            or field != "cpu_cores"
+            or item["resources"][
+                _RESOURCE_CAPACITY_FIELDS[field]
+            ] <= max_task_cpu_cores
+        )
+    ]
+    constrained_count = min(
+        len(remaining_indexes),
+        math.floor(len(remaining_indexes) * 0.35 + 0.5),
+    )
+    constrained_indexes = set(
+        rng.sample(remaining_indexes, constrained_count)
+        if constrained_candidates
+        else []
+    )
+
+    for index, task in enumerate(tasks):
+        estimate = task["resource_estimate"]
+        requested_infeasible = index in infeasible_indexes
+        focus_field = None
+        if requested_infeasible and online_profiles and mutable_fields:
+            focus_field = rng.choice(mutable_fields)
+            capacity_field = _RESOURCE_CAPACITY_FIELDS[focus_field]
+            maximum_capacity = max(
+                item["resources"][capacity_field]
+                for item in online_profiles
+            )
+            if focus_field == "cpu_cores" and max_task_cpu_cores is not None:
+                maximum_capacity = max(
+                    (
+                        item["resources"][capacity_field]
+                        for item in online_profiles
+                        if item["resources"][capacity_field]
+                        < max_task_cpu_cores
+                    ),
+                    default=-1,
+                )
+            estimate[focus_field] = max(
+                maximum_capacity * 1.1,
+                maximum_capacity + 0.001,
+            )
+            if focus_field == "network_bandwidth_mbps":
+                estimate["network_payload_mb"] = max(
+                    estimate["network_payload_mb"], 0.001
+                )
+        elif index in constrained_indexes and constrained_candidates:
+            focus_field, node_profile = rng.choice(constrained_candidates)
+            clamp_to_node(estimate, node_profile)
+            capacity_field = _RESOURCE_CAPACITY_FIELDS[focus_field]
+            minimum_capacity = min(
+                item["resources"][capacity_field]
+                for item in online_profiles
+            )
+            maximum_capacity = node_profile["resources"][capacity_field]
+            estimate[focus_field] = (
+                minimum_capacity + maximum_capacity
+            ) / 2
+            if focus_field == "network_bandwidth_mbps":
+                estimate["network_payload_mb"] = max(
+                    estimate["network_payload_mb"], 0.001
+                )
+
+        task["synthetic_workload"]["resource_estimate"] = copy.deepcopy(
+            estimate
+        )
+        classification, limiting_resources = classify(estimate)
+        task["synthetic_workload"].update(
+            {
+                "feasibility_classification": classification,
+                "limiting_resources": limiting_resources,
+                "target_infeasible": requested_infeasible,
+                "generation_basis": (
+                    "selected topology resource availability before task reservations"
+                ),
+            }
+        )
+        if focus_field is not None:
+            task["synthetic_workload"]["constraint_dimension"] = focus_field
     return tasks
 
 
@@ -418,6 +669,7 @@ class VirtualFogBenchmarkManager:
             "workload_profile",
             "workload_mode",
             "synthetic_profile",
+            "infeasible_task_percentage",
             "scale_profiles",
             "requirements",
             "adaptive_weights",
@@ -624,6 +876,16 @@ class VirtualFogBenchmarkManager:
                 "workload_mode must be 'openaq' or 'synthetic'.",
                 400,
             )
+        infeasible_task_percentage = _finite_number(
+            request.get("infeasible_task_percentage", 15),
+            "infeasible_task_percentage",
+        )
+        if infeasible_task_percentage > 100:
+            raise ProviderError(
+                "virtual_fog_benchmark",
+                "infeasible_task_percentage must be between 0 and 100.",
+                400,
+            )
         workload_profile = request.get("workload_profile", "selected_mix")
         synthetic_profile = request.get("synthetic_profile", "balanced")
         requirements = _validate_requirements(
@@ -736,7 +998,7 @@ class VirtualFogBenchmarkManager:
             normalized_name = name.strip() if isinstance(name, str) else name
             task_count = profile.get("task_count")
             device_count = profile.get("device_count")
-            task_limit = 500 if workload_mode == "synthetic" else 100
+            task_limit = 500
             if (
                 not isinstance(name, str)
                 or not name.strip()
@@ -754,11 +1016,11 @@ class VirtualFogBenchmarkManager:
                     400,
                 )
             if workload_mode == "openaq" and task_count > min(
-                100, len(eligible_tasks)
+                500, len(eligible_tasks)
             ):
                 raise ProviderError(
                     "virtual_fog_benchmark",
-                    "OpenAQ scale profiles cannot exceed the matching persisted task count or 100 tasks.",
+                    "OpenAQ scale profiles cannot exceed the matching persisted task count or 500 tasks.",
                     400,
                 )
             names.add(normalized_name)
@@ -783,6 +1045,11 @@ class VirtualFogBenchmarkManager:
                 profile=synthetic_profile,
                 seed=seed,
                 requirements=requirements,
+                capacity_nodes=nodes,
+                infeasible_task_percentage=infeasible_task_percentage,
+                max_task_cpu_cores=(
+                    1.0 if "ifogsim2" in engines else None
+                ),
             )
             selected_task_ids = [task["task_id"] for task in tasks]
         else:
@@ -896,6 +1163,23 @@ class VirtualFogBenchmarkManager:
             "workload_mode": workload_mode.upper(),
             "synthetic_profile": (
                 synthetic_profile if workload_mode == "synthetic" else None
+            ),
+            "infeasible_task_percentage": (
+                infeasible_task_percentage
+                if workload_mode == "synthetic"
+                else None
+            ),
+            "generated_feasibility_counts": (
+                dict(
+                    Counter(
+                        task["synthetic_workload"][
+                            "feasibility_classification"
+                        ]
+                        for task in tasks
+                    )
+                )
+                if workload_mode == "synthetic"
+                else None
             ),
             "scale_profiles": copy.deepcopy(scale_profiles),
             "run_seed_policy": (
@@ -1019,6 +1303,9 @@ class VirtualFogBenchmarkManager:
         profile: Any,
         random_seed: Any,
         requirements: Any = None,
+        capacity_nodes: list[dict[str, Any]] | None = None,
+        infeasible_task_percentage: Any = 0,
+        max_task_cpu_cores: float | None = None,
     ) -> dict[str, Any]:
         if (
             isinstance(count, bool)
@@ -1050,11 +1337,49 @@ class VirtualFogBenchmarkManager:
                 400,
             )
         normalized_requirements = _validate_requirements(requirements or {})
+        normalized_infeasible_percentage = _finite_number(
+            infeasible_task_percentage, "infeasible_task_percentage"
+        )
+        if normalized_infeasible_percentage > 100:
+            raise ProviderError(
+                "virtual_fog_benchmark",
+                "infeasible_task_percentage must be between 0 and 100.",
+                400,
+            )
+        if capacity_nodes is not None and (
+            not isinstance(capacity_nodes, list)
+            or any(
+                not isinstance(node, dict)
+                or not isinstance(node.get("node_id"), str)
+                or not isinstance(node.get("config"), dict)
+                for node in capacity_nodes
+            )
+        ):
+            raise ProviderError(
+                "virtual_fog_benchmark",
+                "capacity_nodes must contain valid simulated node configurations.",
+                400,
+            )
+        if normalized_infeasible_percentage > 0 and capacity_nodes is None:
+            raise ProviderError(
+                "virtual_fog_benchmark",
+                "Select a simulated topology before generating topology-specific infeasible tasks.",
+                400,
+            )
         tasks = _synthetic_tasks(
             count,
             profile=profile,
             seed=random_seed,
             requirements=normalized_requirements,
+            capacity_nodes=capacity_nodes,
+            infeasible_task_percentage=normalized_infeasible_percentage,
+            max_task_cpu_cores=max_task_cpu_cores,
+        )
+        feasibility_counts = dict(
+            Counter(
+                task["synthetic_workload"]["feasibility_classification"]
+                for task in tasks
+            )
         )
         return {
             "source_mode": "virtual",
@@ -1062,6 +1387,8 @@ class VirtualFogBenchmarkManager:
             "profile": profile,
             "random_seed": random_seed,
             "requirements": normalized_requirements,
+            "infeasible_task_percentage": normalized_infeasible_percentage,
+            "feasibility_counts": feasibility_counts,
             "workload_fingerprint": _fingerprint(tasks),
             "tasks": tasks,
         }
@@ -1139,10 +1466,6 @@ class VirtualFogBenchmarkManager:
                                     ended_at=None,
                                 )
                                 try:
-                                    if engine == "ifogsim2" and len(profile_tasks) > 100:
-                                        raise ValueError(
-                                            "This iFogSim2 adapter supports at most 100 tasks per simulation; the requested scale profile is recorded as failed."
-                                        )
                                     experiment = self.lab.run_experiment(
                                         task_ids=[
                                             task["task_id"]
@@ -1554,6 +1877,14 @@ class VirtualFogBenchmarkManager:
             rejected = sum(run["rejected_task_count"] or 0 for run in valid)
             completed = sum(run["completed_task_count"] or 0 for run in valid)
             failed_tasks = sum(run["failed_task_count"] or 0 for run in valid)
+            pending_tasks = sum(
+                run.get("pending_task_count", 0) for run in valid
+            )
+            rejection_reason_counts: Counter[str] = Counter()
+            for run in valid:
+                rejection_reason_counts.update(
+                    run.get("rejection_reason_counts", {})
+                )
             metric_names = tuple(_METRIC_DEFINITIONS)
             metric_statistics = {}
             metric_availability = {}
@@ -1651,6 +1982,7 @@ class VirtualFogBenchmarkManager:
                     "rejected_task_count": rejected if valid else None,
                     "completed_task_count": completed if valid else None,
                     "failed_task_count": failed_tasks if valid else None,
+                    "pending_task_count": pending_tasks if valid else None,
                     "acceptance_rate_percent": (
                         round(accepted / task_total * 100, 6)
                         if task_total
@@ -1665,6 +1997,14 @@ class VirtualFogBenchmarkManager:
                         round(completed / task_total * 100, 6)
                         if task_total
                         else None
+                    ),
+                    "failure_rate_percent": (
+                        round(failed_tasks / task_total * 100, 6)
+                        if task_total
+                        else None
+                    ),
+                    "rejection_reason_counts": dict(
+                        sorted(rejection_reason_counts.items())
                     ),
                     "placement_distribution": dict(sorted(placement_counts.items())),
                     "devices_used_count_mean": _confidence_summary(

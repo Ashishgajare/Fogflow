@@ -2688,8 +2688,75 @@
 .python-benchmark-results,
 .python-history-grid > article,
 .python-placements,
-.python-result-card {
+.python-result-card,
+.python-best-categories {
   padding: 16px;
+}
+
+.python-category-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+}
+
+.python-category-grid article {
+  background: var(--surface-high);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  display: grid;
+  gap: 5px;
+  padding: 12px;
+}
+
+.python-category-grid span,
+.python-category-grid small,
+.python-outcome-legend,
+.python-rejection-reasons span {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.python-category-grid strong {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.python-outcome-bar {
+  background: var(--surface-high);
+  border-radius: 999px;
+  display: flex;
+  height: 8px;
+  margin: 12px 0 6px;
+  overflow: hidden;
+}
+
+.python-outcome-bar span {
+  display: block;
+  min-width: 0;
+}
+
+.python-outcome-completed { background: var(--green); }
+.python-outcome-rejected { background: var(--amber); }
+.python-outcome-failed { background: #ff7a91; }
+.python-outcome-pending { background: var(--text-dim); }
+
+.python-outcome-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-bottom: 12px;
+}
+
+.python-rejection-reasons {
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 5px;
+  margin-top: 12px;
+  padding-top: 10px;
+}
+
+.python-rejection-reasons strong {
+  font-size: 12px;
 }
 
 .python-overview-actions {
@@ -3088,6 +3155,36 @@
 .ifog-execution h2,
 .ifog-section-heading h2 {
   margin: 4px 0;
+}
+
+.ifog-task-actions {
+  align-items: end;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.ifog-task-sample-count {
+  display: grid;
+  gap: 5px;
+  width: 110px;
+}
+
+.ifog-task-sample-count span {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.ifog-task-sample-count input {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--text-primary);
+  min-height: 34px;
+  min-width: 0;
+  padding: 6px 8px;
+  width: 100%;
 }
 
 .ifog-workspace-heading p,

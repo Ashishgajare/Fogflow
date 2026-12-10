@@ -473,6 +473,14 @@ final class FogFlowSimulation {
                 : null;
         Double averageLoopDelayMs = mean(loopDelaysMs);
         Double averageTaskExecutionMs = mean(taskExecutionMs);
+        Double minimumTaskExecutionMs = minimum(taskExecutionMs);
+        Double maximumTaskExecutionMs = maximum(taskExecutionMs);
+        Double simulatedClockDurationSeconds = simulationRan
+                && simulationClockEnd != null
+                && Double.isFinite(simulationClockEnd)
+                && simulationClockEnd >= 0
+                        ? simulationClockEnd
+                        : null;
         Double totalEnergy = energyComplete ? energyJoules : null;
         Double totalCost = simulationRan ? executionCost : null;
         Double networkUsage = simulationRan ? NetworkUsageMonitor.getNetworkUsage() : null;
@@ -480,6 +488,9 @@ final class FogFlowSimulation {
         Map<String, Object> metrics = JsonSupport.object(
                 "average_loop_delay_ms", averageLoopDelayMs,
                 "average_task_cpu_execution_ms", averageTaskExecutionMs,
+                "minimum_task_cpu_execution_ms", minimumTaskExecutionMs,
+                "maximum_task_cpu_execution_ms", maximumTaskExecutionMs,
+                "simulated_clock_duration_seconds", simulatedClockDurationSeconds,
                 "simulated_makespan_ms", makespanMs,
                 "simulated_energy_joules", totalEnergy,
                 "simulated_execution_cost", totalCost,
@@ -487,6 +498,9 @@ final class FogFlowSimulation {
         Map<String, Object> availability = JsonSupport.object(
                 "average_loop_delay_ms", metricAvailability(averageLoopDelayMs, "ms", "iFogSim2 application loop completion events."),
                 "average_task_cpu_execution_ms", metricAvailability(averageTaskExecutionMs, "ms", "iFogSim2 TimeKeeper tuple CPU execution values."),
+                "minimum_task_cpu_execution_ms", metricAvailability(minimumTaskExecutionMs, "ms", "Minimum completed-task CPU execution value from iFogSim2 TimeKeeper."),
+                "maximum_task_cpu_execution_ms", metricAvailability(maximumTaskExecutionMs, "ms", "Maximum completed-task CPU execution value from iFogSim2 TimeKeeper."),
+                "simulated_clock_duration_seconds", metricAvailability(simulatedClockDurationSeconds, "s", "CloudSim clock elapsed from simulation start to termination; not host process time."),
                 "simulated_makespan_ms", metricAvailability(makespanMs, "ms", "First emitted task tuple to final completed task loop."),
                 "simulated_energy_joules", energyAvailability(
                         totalEnergy,
@@ -547,6 +561,7 @@ final class FogFlowSimulation {
         boolean available = value != null && Double.isFinite(value);
         return JsonSupport.object(
                 "available", available,
+                "status", available ? "AVAILABLE" : "UNAVAILABLE",
                 "unit", unit,
                 "source", available ? "IFOGSIM2_SIMULATION" : null,
                 "reason", available ? null : reason);
@@ -592,6 +607,22 @@ final class FogFlowSimulation {
             sum += value;
         }
         return sum / values.size();
+    }
+
+    private static Double minimum(List<Double> values) {
+        Double result = null;
+        for (double value : values) {
+            result = result == null ? value : Math.min(result, value);
+        }
+        return result;
+    }
+
+    private static Double maximum(List<Double> values) {
+        Double result = null;
+        for (double value : values) {
+            result = result == null ? value : Math.max(result, value);
+        }
+        return result;
     }
 
     private static double mbpsToBytesPerSecond(double mbps) {

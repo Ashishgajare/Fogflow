@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from app import create_app
 from mode_manager import OperatingMode
@@ -386,6 +387,14 @@ class VirtualFogLabTests(unittest.TestCase):
         outcome = no_ram["results"]["runs"][0]["task_outcomes"][0]
         self.assertEqual(outcome["status"], "REJECTED")
         self.assertIn("insufficient available RAM", next(iter(outcome["excluded_nodes"].values())))
+        summary = no_ram["results"]["algorithms"][0]
+        self.assertEqual(summary["accepted_task_count"], 0)
+        self.assertEqual(summary["rejected_task_count"], 1)
+        self.assertEqual(summary["rejection_rate_percent"], 100)
+        self.assertEqual(summary["rejection_reason_counts"]["Insufficient RAM"], 1)
+        csv_export = self.lab.export_csv(no_ram["experiment_id"])
+        self.assertIn("rejection_reason", csv_export)
+        self.assertIn("insufficient available RAM", csv_export)
 
         no_bandwidth = self.lab.run_experiment(
             task_ids=[task["task_id"]],
@@ -432,6 +441,29 @@ class VirtualFogLabTests(unittest.TestCase):
             "storage",
             next(iter(storage_rejected["excluded_nodes"].values())),
         )
+
+    def test_execution_error_after_admission_is_failed_not_rejected(self):
+        self.lab.generate_nodes(
+            1, "homogeneous", "low", availability_percent=100
+        )
+        task = self._generate_tasks(count=1)["tasks"][0]
+        with patch.object(
+            self.lab,
+            "_execute_simulated_task",
+            side_effect=ValueError("simulated execution error"),
+        ):
+            experiment = self.lab.run_experiment(
+                task_ids=[task["task_id"]],
+                algorithms=["least_loaded"],
+                repetitions=1,
+            )
+        outcome = experiment["results"]["runs"][0]["task_outcomes"][0]
+        summary = experiment["results"]["algorithms"][0]
+        self.assertEqual(outcome["status"], "FAILED")
+        self.assertTrue(outcome["accepted"])
+        self.assertEqual(summary["failed_task_count"], 1)
+        self.assertEqual(summary["rejected_task_count"], 0)
+        self.assertEqual(summary["failure_rate_percent"], 100)
 
     def test_matched_repetitions_reset_node_state_without_random_failures(self):
         self.lab.generate_nodes(
@@ -866,5 +898,44 @@ class VirtualFogLabTests(unittest.TestCase):
             all(
                 task["synthetic_workload"]["sensor_observation_included"] is False
                 for task in preview["tasks"]
+            )
+        )
+
+    def test_synthetic_preview_generates_seeded_topology_infeasible_tasks(self):
+        nodes = self.lab.generate_nodes(
+            3, "heterogeneous", "low", availability_percent=100
+        )["nodes"]
+        request = {
+            "count": 20,
+            "profile": "balanced",
+            "random_seed": 87,
+            "requirements": {},
+            "selected_node_ids": [node["node_id"] for node in nodes],
+        }
+        first_response = self.client.post(
+            "/api/virtual-fog/workloads/synthetic/preview", json=request
+        )
+        second_response = self.client.post(
+            "/api/virtual-fog/workloads/synthetic/preview", json=request
+        )
+        self.assertEqual(first_response.status_code, 200, first_response.get_json())
+        first = first_response.get_json()
+        second = second_response.get_json()
+        self.assertEqual(first["infeasible_task_percentage"], 15)
+        self.assertEqual(first["workload_fingerprint"], second["workload_fingerprint"])
+        self.assertEqual(
+            sum(task["synthetic_workload"]["target_infeasible"] for task in first["tasks"]),
+            3,
+        )
+        self.assertGreaterEqual(
+            first["feasibility_counts"]["INFEASIBLE"],
+            3,
+        )
+        self.assertTrue(
+            all(
+                task["synthetic_workload"]["feasibility_classification"]
+                == "INFEASIBLE"
+                for task in first["tasks"]
+                if task["synthetic_workload"]["target_infeasible"]
             )
         )

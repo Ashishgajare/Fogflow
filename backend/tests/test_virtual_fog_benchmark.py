@@ -204,6 +204,7 @@ class VirtualFogBenchmarkTests(unittest.TestCase):
         request = self._request(
             workload_mode="synthetic",
             synthetic_profile="industrial_iot",
+            infeasible_task_percentage=15,
             scale_profiles=[
                 {"name": "small", "task_count": 10, "device_count": 2},
                 {"name": "medium", "task_count": 250, "device_count": 5},
@@ -218,6 +219,22 @@ class VirtualFogBenchmarkTests(unittest.TestCase):
         self.assertEqual(first[2], second[2])
         self.assertEqual(first[1], second[1])
         self.assertEqual(first[3], [])
+        self.assertEqual(first[0]["infeasible_task_percentage"], 15)
+        self.assertEqual(
+            sum(
+                task["synthetic_workload"]["target_infeasible"]
+                for task in first[2]
+            ),
+            75,
+        )
+        self.assertGreaterEqual(
+            sum(
+                task["synthetic_workload"]["feasibility_classification"]
+                == "INFEASIBLE"
+                for task in first[2]
+            ),
+            75,
+        )
         self.assertTrue(
             all(
                 task["provenance"] == "SYNTHETIC"
@@ -242,29 +259,86 @@ class VirtualFogBenchmarkTests(unittest.TestCase):
             "Scale-out device copies must remain benchmark-local.",
         )
 
-    def test_synthetic_python_runs_and_ifogsim2_limit_is_recorded_without_fallback(self):
+    def test_all_algorithms_share_same_seeded_synthetic_task_requirements(self):
         request = self._request(
-            engines=["python", "ifogsim2"],
+            algorithms=sorted(ALGORITHMS),
             workload_mode="synthetic",
             synthetic_profile="balanced",
+            infeasible_task_percentage=15,
             scale_profiles=[
-                {"name": "adapter-limit-plus-one", "task_count": 101, "device_count": 2}
+                {"name": "matched-synthetic", "task_count": 20, "device_count": 3}
             ],
         )
         request.pop("selected_task_ids")
         started = self.manager.start(request)
         benchmark = self._wait(started["benchmark_id"])
         detailed = self.manager.get_results(started["benchmark_id"])
-        python_run = next(run for run in detailed["runs"] if run["engine"] == "python")
+        self.assertEqual(benchmark["status"], "completed")
+        self.assertEqual(
+            benchmark["configuration"]["infeasible_task_percentage"], 15
+        )
+        self.assertEqual(len(detailed["canonical_workload"]), 20)
+        runs = detailed["runs"]
+        self.assertEqual({run["algorithm"] for run in runs}, ALGORITHMS)
+        self.assertEqual(
+            {run["workload_fingerprint"] for run in runs},
+            {benchmark["configuration"]["workload_fingerprint"]},
+        )
+        requirements_by_algorithm = {
+            run["algorithm"]: [
+                outcome["resource_requirements"]
+                for outcome in run["task_outcomes"]
+            ]
+            for run in runs
+        }
+        expected_requirements = next(iter(requirements_by_algorithm.values()))
+        self.assertTrue(
+            all(
+                requirements == expected_requirements
+                for requirements in requirements_by_algorithm.values()
+            )
+        )
+        self.assertTrue(
+            all(run["rejected_task_count"] >= 3 for run in runs)
+        )
+        summary_export = self.client.get(
+            f"/api/virtual-fog/benchmarks/{started['benchmark_id']}/summary.csv"
+        )
+        run_export = self.client.get(
+            f"/api/virtual-fog/benchmarks/{started['benchmark_id']}/runs.csv"
+        )
+        self.assertEqual(summary_export.status_code, 200)
+        self.assertIn("rejection_reason_counts", summary_export.get_data(as_text=True))
+        self.assertIn("failure_rate_percent", summary_export.get_data(as_text=True))
+        self.assertEqual(run_export.status_code, 200)
+        self.assertIn("rejection_reason", run_export.get_data(as_text=True))
+        self.assertIn("Insufficient", run_export.get_data(as_text=True))
+
+    def test_synthetic_ifogsim2_runs_above_previous_task_limit(self):
+        try:
+            self.lab.ifogsim2_runner.verify_ready()
+        except IFogSim2ExecutionError as exc:
+            self.skipTest(str(exc))
+
+        request = self._request(
+            engines=["ifogsim2"],
+            workload_mode="synthetic",
+            synthetic_profile="balanced",
+            scale_profiles=[
+                {"name": "above-previous-limit", "task_count": 101, "device_count": 2}
+            ],
+        )
+        request.pop("selected_task_ids")
+        started = self.manager.start(request)
+        benchmark = self._wait(started["benchmark_id"])
+        detailed = self.manager.get_results(started["benchmark_id"])
         ifog_run = next(
             run for run in detailed["runs"] if run["engine"] == "ifogsim2"
         )
-        self.assertEqual(benchmark["status"], "partial")
-        self.assertEqual(python_run["status"], "completed")
-        self.assertEqual(python_run["task_count"], 101)
-        self.assertEqual(ifog_run["status"], "failed")
-        self.assertIn("at most 100 tasks", ifog_run["error"])
-        self.assertEqual(ifog_run["accepted_task_count"], None)
+        self.assertEqual(benchmark["status"], "completed")
+        self.assertEqual(ifog_run["status"], "completed", ifog_run.get("error"))
+        self.assertEqual(ifog_run["task_count"], 101)
+        self.assertEqual(ifog_run["engine"], "ifogsim2")
         self.assertEqual(
             benchmark["configuration"]["workload_mode"], "synthetic"
         )
@@ -295,6 +369,8 @@ class VirtualFogBenchmarkTests(unittest.TestCase):
         self.assertEqual(run["status"], "completed")
         self.assertEqual(run["native_result"]["workload_mode"], "synthetic")
         self.assertEqual(run["accepted_task_count"], 1)
+        self.assertEqual(run["acceptance_rate_percent"], 100)
+        self.assertEqual(run["rejection_rate_percent"], 0)
         self.assertEqual(detailed["source_observations"], [])
         task = run["native_result"]["tasks"][0]
         self.assertIsNone(task["input_observation"])

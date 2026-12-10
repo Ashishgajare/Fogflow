@@ -82,6 +82,30 @@ class SchedulingError(ValueError):
     pass
 
 
+def resource_ineligibility_reason(
+    requirements: dict[str, float],
+    available: dict[str, float | bool],
+) -> str | None:
+    if not available["online"]:
+        return "node is offline"
+    if available["cpu_available_cores"] < requirements.get("cpu_cores", 0.0):
+        return "insufficient available CPU capacity"
+    if available["ram_available_mb"] < requirements.get("memory_mb", 0.0):
+        return "insufficient available RAM"
+    if available["storage_available_mb"] < requirements.get("storage_mb", 0.0):
+        return "insufficient available storage"
+    if (
+        requirements.get("network_payload_mb", 0.0) > 0
+        and available["bandwidth_available_mbps"] <= 0
+    ):
+        return "no available network bandwidth for required payload"
+    if available["bandwidth_available_mbps"] < requirements.get(
+        "network_bandwidth_mbps", 0.0
+    ):
+        return "insufficient available network bandwidth"
+    return None
+
+
 def validate_weights(weights: dict[str, float] | None) -> dict[str, float]:
     configured = dict(DEFAULT_ADAPTIVE_WEIGHTS if weights is None else weights)
     if set(configured) != WEIGHT_NAMES:

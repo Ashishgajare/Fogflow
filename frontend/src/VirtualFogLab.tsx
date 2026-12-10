@@ -417,7 +417,7 @@ export default function VirtualFogLab({
       if (selectedAlgorithms.length === 0) throw new Error('Select at least one scheduling algorithm.')
       if (selectedTasks.length === 0) throw new Error('Select one or more generated tasks to run.')
       const data = new FormData(event.currentTarget)
-      const taskLimit = 100
+      const taskLimit = selectedEngine === 'ifogsim2' ? 500 : 100
       if (selectedTasks.length > taskLimit) {
         throw new Error(`Select at most ${taskLimit} tasks per experiment. Currently selected: ${selectedTasks.length}.`)
       }
@@ -1005,8 +1005,8 @@ export default function VirtualFogLab({
           <NumberField label="Network payload override (MB, optional)" name="network_payload_mb" min={0} step={0.001} value={workloadValues.network_payload_mb} onChange={(event) => setWorkloadValues((previous) => ({ ...previous, network_payload_mb: event.target.value }))} />
           <NumberField label="Required network bandwidth (Mbps, optional)" name="network_bandwidth_mbps" min={0} step={0.1} value={workloadValues.network_bandwidth_mbps} onChange={(event) => setWorkloadValues((previous) => ({ ...previous, network_bandwidth_mbps: event.target.value }))} />
           <NumberField label="Deadline (seconds, optional)" name="deadline_seconds" min={0.001} step={0.1} />
-          <button className="button button-primary" type="submit" disabled={busy || selectedNodes.length === 0 || selectedTasks.length === 0 || selectedTasks.length > 100 || selectedAlgorithms.length === 0}>{busy ? 'Running…' : schedulingMode === 'adaptive' ? 'Run adaptive orchestration' : `Run ${selectedAlgorithms.length || 0} algorithm(s)`}</button>
-          {(selectedNodes.length === 0 || selectedTasks.length === 0 || selectedTasks.length > 100 || selectedAlgorithms.length === 0) && <p className="vfl-help vfl-run-requirements">{selectedTasks.length > 100 ? 'Select at most 100 tasks per experiment.' : 'Select at least one virtual device, generated task, and scheduling algorithm to enable Run.'}</p>}
+          <button className="button button-primary" type="submit" disabled={busy || selectedNodes.length === 0 || selectedTasks.length === 0 || selectedTasks.length > (selectedEngine === 'ifogsim2' ? 500 : 100) || selectedAlgorithms.length === 0}>{busy ? 'Running…' : schedulingMode === 'adaptive' ? 'Run adaptive orchestration' : `Run ${selectedAlgorithms.length || 0} algorithm(s)`}</button>
+          {(selectedNodes.length === 0 || selectedTasks.length === 0 || selectedTasks.length > (selectedEngine === 'ifogsim2' ? 500 : 100) || selectedAlgorithms.length === 0) && <p className="vfl-help vfl-run-requirements">{selectedTasks.length > (selectedEngine === 'ifogsim2' ? 500 : 100) ? `Select at most ${selectedEngine === 'ifogsim2' ? 500 : 100} tasks per experiment.` : 'Select at least one virtual device, generated task, and scheduling algorithm to enable Run.'}</p>}
         </form>
         <p className="vfl-help">
           {selectedEngine === 'python'
@@ -1236,7 +1236,7 @@ export default function VirtualFogLab({
             {benchmarkWorkloadMode === 'openaq'
               ? `${selectedNodes.length} selected device template(s), ${selectedTasks.length} persisted task(s), and persisted OpenAQ observation values.`
               : `${selectedNodes.length} selected device template(s). Synthetic tasks contain only deterministic resource/work descriptors and no sensor observations.`}
-            {' '}Virtual devices above 20 are deterministic in-memory copies of selected templates (up to 50). iFogSim2 profiles above 100 tasks are explicitly recorded as unsupported failures; no Python fallback occurs. Configure CPU/RAM/storage/network on the selected virtual device templates above. Per-core power, MIPS conversion, and cost rate are recorded per suite.
+            {' '}Virtual devices above 20 are deterministic in-memory copies of selected templates (up to 50). Benchmark workload profiles support up to 500 tasks per run; adapter failures are recorded without Python fallback. Configure CPU/RAM/storage/network on the selected virtual device templates above. Per-core power, MIPS conversion, and cost rate are recorded per suite.
           </p>
           <button className="button button-primary" type="submit" disabled={benchmarkBusy || busy || selectedNodes.length === 0 || (benchmarkWorkloadMode === 'openaq' && selectedTasks.length === 0) || selectedAlgorithms.length === 0}>
             {benchmarkBusy ? 'Starting…' : `Run ${selectedAlgorithms.length} algorithm(s)${benchmarkIncludeAdaptive ? ' + adaptive' : ''} × ${benchmarkEngine === 'both' ? '2 engines' : '1 engine'}${benchmarkFaultScenario ? ' × 2 scenarios' : ''}`}

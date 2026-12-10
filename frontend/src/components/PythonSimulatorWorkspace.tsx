@@ -81,6 +81,7 @@ export default function PythonSimulatorWorkspace() {
     useState<'balanced' | 'traffic_monitoring' | 'healthcare_monitoring' | 'industrial_iot'>('balanced')
   const [syntheticCount, setSyntheticCount] = useState(20)
   const [syntheticSeed, setSyntheticSeed] = useState(20261207)
+  const [infeasibleTaskPercentage, setInfeasibleTaskPercentage] = useState(15)
   const [syntheticPreview, setSyntheticPreview] = useState<
     Awaited<ReturnType<typeof previewSyntheticVirtualFogWorkload>> | null
   >(null)
@@ -295,6 +296,10 @@ export default function PythonSimulatorWorkspace() {
   }
 
   const previewSynthetic = async () => {
+    if (selectedNodeIds.length === 0) {
+      setError('Select at least one virtual node to generate topology-aware task feasibility.')
+      return
+    }
     setBusy(true)
     setError(null)
     try {
@@ -309,9 +314,13 @@ export default function PythonSimulatorWorkspace() {
         profile: syntheticProfile,
         random_seed: syntheticSeed,
         requirements: normalizedRequirements,
+        selected_node_ids: selectedNodeIds,
+        infeasible_task_percentage: infeasibleTaskPercentage,
       })
       setSyntheticPreview(preview)
-      setNotice(`Previewed ${preview.tasks.length} synthetic tasks; no sensor observations were generated.`)
+      setNotice(
+        `Previewed ${preview.tasks.length} synthetic tasks (${preview.feasibility_counts.INFEASIBLE ?? 0} topology-infeasible); no sensor observations were generated.`,
+      )
     } catch (previewError: unknown) {
       setError(previewError instanceof Error ? previewError.message : 'Could not preview synthetic workload.')
     } finally {
@@ -361,6 +370,7 @@ export default function PythonSimulatorWorkspace() {
           selected_node_ids: selectedNodeIds,
           workload_mode: 'synthetic',
           synthetic_profile: syntheticProfile,
+          infeasible_task_percentage: infeasibleTaskPercentage,
           scale_profiles: [{
             name: `synthetic-${syntheticProfile}-${syntheticCount}`,
             task_count: syntheticCount,
@@ -480,6 +490,7 @@ export default function PythonSimulatorWorkspace() {
         selected_task_ids: workloadMode === 'openaq' ? selectedTaskIds : undefined,
         workload_mode: workloadMode,
         synthetic_profile: workloadMode === 'synthetic' ? syntheticProfile : undefined,
+        infeasible_task_percentage: workloadMode === 'synthetic' ? infeasibleTaskPercentage : undefined,
         scale_profiles: [{
           name: `${workloadMode}-${workloadMode === 'synthetic' ? syntheticCount : selectedTaskIds.length}-tasks`,
           task_count: workloadMode === 'synthetic' ? syntheticCount : selectedTaskIds.length,
@@ -532,6 +543,64 @@ export default function PythonSimulatorWorkspace() {
     playbackOutcomes.length > 0
       ? playbackOutcomes[Math.min(playbackIndex, playbackOutcomes.length - 1)]
       : null
+  const resultSummaries = currentExperiment?.results.algorithms ?? []
+  const categoryDefinitions = [
+    {
+      label: 'Completion rate',
+      metric: 'completion_rate_percent',
+      unit: '%',
+      higherIsBetter: true,
+    },
+    {
+      label: 'Acceptance rate',
+      metric: 'acceptance_rate_percent',
+      unit: '%',
+      higherIsBetter: true,
+    },
+    {
+      label: 'Rejection rate',
+      metric: 'rejection_rate_percent',
+      unit: '%',
+      higherIsBetter: false,
+    },
+    {
+      label: 'Throughput',
+      metric: 'throughput_tasks_per_second',
+      unit: 'tasks/s',
+      higherIsBetter: true,
+    },
+    {
+      label: 'Host processing duration',
+      metric: 'average_processing_duration_ms',
+      unit: 'ms',
+      higherIsBetter: false,
+    },
+    {
+      label: 'Scheduling overhead',
+      metric: 'average_scheduling_overhead_ms',
+      unit: 'ms',
+      higherIsBetter: false,
+    },
+  ] as const
+  const bestByCategory = categoryDefinitions.flatMap((category) => {
+    const candidates = resultSummaries
+      .map((summary) => ({
+        summary,
+        value: summary[category.metric],
+      }))
+      .filter(
+        (candidate): candidate is typeof candidate & { value: number } =>
+          typeof candidate.value === 'number' && Number.isFinite(candidate.value),
+      )
+    if (!candidates.length) return []
+    const best = candidates.reduce((selected, candidate) => {
+      const better = category.higherIsBetter
+        ? candidate.value > selected.value
+        : candidate.value < selected.value
+      return better ? candidate : selected
+    })
+    return [{ ...best, label: category.label, unit: category.unit }]
+  })
 
   if (loading) {
     return <LoadingState label="Loading Python Simulator workspace" />
@@ -608,6 +677,7 @@ export default function PythonSimulatorWorkspace() {
                   <label><span>Profile</span><select value={syntheticProfile} onChange={(event) => setSyntheticProfile(event.target.value as typeof syntheticProfile)}><option value="balanced">Balanced</option><option value="traffic_monitoring">Traffic monitoring</option><option value="healthcare_monitoring">Healthcare monitoring</option><option value="industrial_iot">Industrial IoT</option></select></label>
                   <label><span>Task count</span><input type="number" min="1" max="500" value={syntheticCount} onChange={(event) => setSyntheticCount(Number(event.target.value))} /></label>
                   <label><span>Seed</span><input type="number" min="0" max="4294967295" value={syntheticSeed} onChange={(event) => setSyntheticSeed(Number(event.target.value))} /></label>
+                  <label><span>Target infeasible (%)</span><input type="number" min="0" max="100" value={infeasibleTaskPercentage} onChange={(event) => setInfeasibleTaskPercentage(Number(event.target.value))} /></label>
                   <button type="button" className="button button-primary" disabled={busy} onClick={() => void previewSynthetic()}>Preview synthetic workload</button>
                 </>
               ) : (
@@ -638,6 +708,11 @@ export default function PythonSimulatorWorkspace() {
                 <>
                   <StatusBadge tone="warning">SYNTHETIC · UNCALIBRATED</StatusBadge>
                   <p>Fingerprint: <code>{syntheticPreview.workload_fingerprint}</code></p>
+                  <p>
+                    Feasibility: {Object.entries(syntheticPreview.feasibility_counts)
+                      .map(([classification, count]) => `${classification.toLowerCase().replaceAll('_', ' ')} ${count}`)
+                      .join(' · ')}
+                  </p>
                   <div className="python-preview-list">
                     {syntheticPreview.tasks.slice(0, 20).map((task) => (
                       <div key={task.task_id}>
@@ -811,18 +886,77 @@ export default function PythonSimulatorWorkspace() {
                   {currentExperiment.status}
                 </StatusBadge>
               </div>
+              <section className="panel python-best-categories">
+                <div className="python-panel-heading">
+                  <span className="section-label">Best by category</span>
+                  <strong>Algorithm leaders for this experiment</strong>
+                </div>
+                <div className="python-category-grid">
+                  {bestByCategory.map((category) => (
+                    <article key={category.label}>
+                      <span>{category.label}</span>
+                      <strong>{category.summary.algorithm_label}</strong>
+                      <small>{category.value.toFixed(2)} {category.unit}</small>
+                    </article>
+                  ))}
+                  {bestByCategory.length === 0 && (
+                    <p>No comparable metrics are available for this experiment.</p>
+                  )}
+                </div>
+              </section>
               <div className="python-results-grid">
                 {currentExperiment.results.algorithms.map((summary) => (
                   <article className="panel python-result-card" key={`${summary.algorithm}-${summary.repetition_count}`}>
                     <strong>{summary.algorithm_label}</strong>
+                    {(() => {
+                      const total = summary.task_count
+                      const completed = summary.completed_task_count ?? summary.successful_task_count
+                      const rejected = summary.rejected_task_count
+                      const failed = summary.failed_task_count ?? 0
+                      const pending = summary.pending_task_count ?? 0
+                      return (
+                        <>
+                          <div
+                            className="python-outcome-bar"
+                            role="img"
+                            aria-label={`Completed ${completed}, rejected ${rejected}, failed ${failed}, pending ${pending} of ${total} tasks`}
+                          >
+                            <span className="python-outcome-completed" style={{ width: `${total ? completed / total * 100 : 0}%` }} />
+                            <span className="python-outcome-rejected" style={{ width: `${total ? rejected / total * 100 : 0}%` }} />
+                            <span className="python-outcome-failed" style={{ width: `${total ? failed / total * 100 : 0}%` }} />
+                            <span className="python-outcome-pending" style={{ width: `${total ? pending / total * 100 : 0}%` }} />
+                          </div>
+                          <div className="python-outcome-legend">
+                            <span>Completed {completed}</span>
+                            <span>Rejected {rejected}</span>
+                            <span>Failed {failed}</span>
+                            <span>Pending {pending}</span>
+                          </div>
+                        </>
+                      )
+                    })()}
                     <dl>
-                      <div><dt>Generated</dt><dd>{summary.generated_task_count ?? summary.task_count}</dd></div>
+                      <div><dt>Generated</dt><dd>{summary.task_count}</dd></div>
                       <div><dt>Accepted</dt><dd>{summary.accepted_task_count ?? '—'}</dd></div>
                       <div><dt>Completed</dt><dd>{summary.completed_task_count ?? summary.successful_task_count}</dd></div>
                       <div><dt>Rejected</dt><dd>{summary.rejected_task_count}</dd></div>
+                      <div><dt>Failed</dt><dd>{summary.failed_task_count ?? 0}</dd></div>
+                      <div><dt>Pending</dt><dd>{summary.pending_task_count ?? 0}</dd></div>
+                      <div><dt>Acceptance rate</dt><dd>{summary.acceptance_rate_percent?.toFixed(1) ?? '—'}%</dd></div>
+                      <div><dt>Rejection rate</dt><dd>{summary.rejection_rate_percent?.toFixed(1) ?? '—'}%</dd></div>
+                      <div><dt>Completion rate</dt><dd>{summary.completion_rate_percent?.toFixed(1) ?? '—'}%</dd></div>
+                      <div><dt>Failure rate</dt><dd>{summary.failure_rate_percent?.toFixed(1) ?? '—'}%</dd></div>
                       <div><dt>Scheduling overhead</dt><dd>{summary.average_scheduling_overhead_ms?.toFixed(3) ?? '—'} ms</dd></div>
                       <div><dt>Processing duration</dt><dd>{summary.average_processing_duration_ms?.toFixed(3) ?? '—'} ms host</dd></div>
                     </dl>
+                    {!!Object.keys(summary.rejection_reason_counts ?? {}).length && (
+                      <div className="python-rejection-reasons">
+                        <strong>Rejection reasons</strong>
+                        {Object.entries(summary.rejection_reason_counts ?? {}).map(([reason, count]) => (
+                          <span key={reason}>{reason}: {count}</span>
+                        ))}
+                      </div>
+                    )}
                   </article>
                 ))}
               </div>
@@ -875,7 +1009,15 @@ export default function PythonSimulatorWorkspace() {
                     {currentBenchmark.summary.algorithm_engine_summaries.map((group) => (
                       <div key={`${group.scale_profile_id}-${group.algorithm}-${group.fault_scenario ?? 'baseline'}`}>
                         <strong>{group.algorithm_label}</strong>
-                        <small>{group.accepted_task_count ?? '—'} accepted · {group.rejected_task_count ?? '—'} rejected</small>
+                        <small>
+                          {group.accepted_task_count ?? '—'} accepted · {group.rejected_task_count ?? '—'} rejected · {group.completed_task_count ?? '—'} completed · {group.failed_task_count ?? '—'} failed
+                        </small>
+                        <small>
+                          Rejection {group.rejection_rate_percent?.toFixed(1) ?? '—'}% · completion {group.completion_rate_percent?.toFixed(1) ?? '—'}%
+                        </small>
+                        {Object.entries(group.rejection_reason_counts ?? {}).map(([reason, count]) => (
+                          <small key={reason}>{reason}: {count}</small>
+                        ))}
                       </div>
                     ))}
                   </div>
@@ -909,6 +1051,11 @@ export default function PythonSimulatorWorkspace() {
                   <button type="button" key={experiment.experiment_id} onClick={() => void loadExperiment(experiment.experiment_id)}>
                     <strong>{experiment.experiment_id}</strong>
                     <small>{experiment.status} · {experiment.results.runs.length} run(s)</small>
+                    {experiment.results.algorithms.map((summary) => (
+                      <small key={summary.algorithm}>
+                        {summary.algorithm_label}: {summary.rejected_task_count} rejected · {summary.failed_task_count ?? 0} failed · rejection {summary.rejection_rate_percent?.toFixed(1) ?? '—'}%
+                      </small>
+                    ))}
                   </button>
                 ))}
               </div>
@@ -930,6 +1077,11 @@ export default function PythonSimulatorWorkspace() {
                   }}>
                     <strong>{benchmark.benchmark_id}</strong>
                     <small>{benchmark.status} · {benchmark.completed_runs}/{benchmark.total_runs} runs</small>
+                    {benchmark.summary?.algorithm_engine_summaries?.slice(0, 3).map((group) => (
+                      <small key={`${group.scale_profile_id}-${group.algorithm}-${group.engine}`}>
+                        {group.algorithm_label} ({group.engine}): {group.rejected_task_count ?? '—'} rejected · {group.rejection_rate_percent?.toFixed(1) ?? '—'}%
+                      </small>
+                    ))}
                   </button>
                 ))}
               </div>

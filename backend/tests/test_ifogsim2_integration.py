@@ -21,6 +21,9 @@ from simulation.scheduler import ALGORITHMS
 METRIC_NAMES = (
     "average_loop_delay_ms",
     "average_task_cpu_execution_ms",
+    "minimum_task_cpu_execution_ms",
+    "maximum_task_cpu_execution_ms",
+    "simulated_clock_duration_seconds",
     "simulated_makespan_ms",
     "simulated_energy_joules",
     "simulated_execution_cost",
@@ -28,7 +31,9 @@ METRIC_NAMES = (
 )
 
 
-def adapter_response(request, expected_placements, *, reject=False):
+def adapter_response(
+    request, expected_placements, *, reject=False, unexecuted_rejection=False
+):
     task_specs = {task["task_id"]: task for task in request["tasks"]}
     tasks = []
     placements = []
@@ -71,25 +76,49 @@ def adapter_response(request, expected_placements, *, reject=False):
                 "placement_verified": accepted,
             }
         )
-    metrics = {name: 1.0 for name in METRIC_NAMES}
-    availability = {
-        name: {"available": True, "unit": "ms", "source": "IFOGSIM2_SIMULATION"}
+    units = {
+        "average_loop_delay_ms": "ms",
+        "average_task_cpu_execution_ms": "ms",
+        "minimum_task_cpu_execution_ms": "ms",
+        "maximum_task_cpu_execution_ms": "ms",
+        "simulated_clock_duration_seconds": "s",
+        "simulated_makespan_ms": "ms",
+        "simulated_energy_joules": "J",
+        "simulated_execution_cost": "configured_cost_units",
+        "network_usage_byte_seconds": "byte_seconds",
+    }
+    metrics = {
+        name: None if unexecuted_rejection else 1.0
         for name in METRIC_NAMES
     }
-    availability["simulated_energy_joules"] = {
-        "available": True,
-        "status": "COMPLETE",
-        "unit": "J",
-        "source": "IFOGSIM2_SIMULATION",
-        "measurement_window": {"start_seconds": 0.0, "end_seconds": 1.0},
+    availability = {
+        name: {
+            "available": not unexecuted_rejection,
+            "status": "UNAVAILABLE" if unexecuted_rejection else "AVAILABLE",
+            "unit": units[name],
+            "source": None if unexecuted_rejection else "IFOGSIM2_SIMULATION",
+            "reason": "No simulation was executed." if unexecuted_rejection else None,
+        }
+        for name in METRIC_NAMES
     }
+    if not unexecuted_rejection:
+        availability["simulated_energy_joules"] = {
+            "available": True,
+            "status": "COMPLETE",
+            "unit": "J",
+            "source": "IFOGSIM2_SIMULATION",
+            "measurement_window": {"start_seconds": 0.0, "end_seconds": 1.0},
+        }
     return {
         "schema_version": "1.0",
         "experiment_id": request["experiment_id"],
         "engine": "ifogsim2",
         "workload_mode": request.get("workload_mode", "openaq"),
-        "status": "completed",
-        "simulation": {"executed": True, "clock_end_seconds": 1.0},
+        "status": "rejected" if unexecuted_rejection else "completed",
+        "simulation": {
+            "executed": not unexecuted_rejection,
+            "clock_end_seconds": None if unexecuted_rejection else 1.0,
+        },
         "placements": placements,
         "tasks": tasks,
         "metrics": metrics,
@@ -198,6 +227,27 @@ class IFogSim2BridgeTests(unittest.TestCase):
         self.assertEqual(
             json.loads(java_call.kwargs["input"])["experiment_id"],
             "test-experiment",
+        )
+
+    def test_java_all_rejected_response_preserves_unavailable_metrics(self):
+        response = adapter_response(
+            self.request,
+            self.expected,
+            reject=True,
+            unexecuted_rejection=True,
+        )
+        with patch("simulation.ifogsim2_engine.shutil.which", return_value="java.exe"), patch(
+            "simulation.ifogsim2_engine.subprocess.run",
+            side_effect=self._run_results(response),
+        ):
+            result, _ = self.runner.run(self.request, self.expected)
+
+        self.assertEqual(result["status"], "rejected")
+        self.assertFalse(result["simulation"]["executed"])
+        self.assertEqual(result["tasks"][0]["status"], "REJECTED")
+        self.assertIsNone(result["metrics"]["simulated_energy_joules"])
+        self.assertFalse(
+            result["metric_availability"]["simulated_energy_joules"]["available"]
         )
 
     def test_missing_java_and_missing_build_are_explicit(self):
@@ -539,14 +589,26 @@ class IFogSim2VirtualFogIntegrationTests(unittest.TestCase):
         saved = self._save_ifog_topology()
         runner = StubRunner()
         self.lab.ifogsim2_runner = runner
+        preview_response = self.client.post(
+            "/api/virtual-fog/workloads/synthetic/preview",
+            json={
+                "count": 2,
+                "profile": "balanced",
+                "random_seed": 456,
+                "ifogsim2_topology_id": saved["topology_id"],
+                "infeasible_task_percentage": 50,
+            },
+        )
+        self.assertEqual(preview_response.status_code, 200, preview_response.get_json())
         response = self.client.post(
             "/api/ifogsim2/experiments",
             json={
                 "topology_id": saved["topology_id"],
-                "algorithms": ["least_loaded"],
+                "algorithms": sorted(ALGORITHMS),
                 "workload_mode": "synthetic",
                 "task_count": 2,
                 "synthetic_profile": "balanced",
+                "infeasible_task_percentage": 50,
                 "repetitions": 1,
                 "random_seed": 456,
             },
@@ -555,11 +617,70 @@ class IFogSim2VirtualFogIntegrationTests(unittest.TestCase):
         experiment = response.get_json()["experiment"]
         self.assertEqual(experiment["source_observations"], [])
         self.assertEqual(experiment["configuration"]["workload_mode"], "SYNTHETIC")
+        self.assertEqual(experiment["configuration"]["infeasible_task_percentage"], 50)
         self.assertEqual(len(experiment["configuration"]["workload_fingerprint"]), 64)
-        for task in runner.requests[0]["tasks"]:
-            self.assertEqual(task["input_type"], "synthetic")
-            self.assertNotIn("input_value", task)
-            self.assertNotIn("input_observation_id", task)
+        self.assertEqual(
+            experiment["configuration"]["workload_fingerprint"],
+            preview_response.get_json()["workload_fingerprint"],
+        )
+        self.assertEqual(len(experiment["results"]["runs"]), len(ALGORITHMS))
+        task_snapshots = []
+        for run in experiment["results"]["runs"]:
+            self.assertEqual(run["rejected_task_count"], 1)
+            self.assertEqual(run["rejection_rate_percent"], 50)
+            self.assertTrue(run["rejection_reason_counts"])
+            rejected = next(
+                item for item in run["task_outcomes"]
+                if item["status"] == "REJECTED"
+            )
+            self.assertTrue(rejected["rejection_reasons"])
+            task_snapshots.append(
+                [
+                    {
+                        key: task[key]
+                        for key in (
+                            "task_id",
+                            "cpu_requirement",
+                            "ram_requirement_mb",
+                            "storage_requirement_mb",
+                            "network_payload_mb",
+                            "synthetic_workload",
+                        )
+                    }
+                    for task in run["submitted_request"]["tasks"]
+                ]
+            )
+        self.assertTrue(all(snapshot == task_snapshots[0] for snapshot in task_snapshots))
+        for request in runner.requests:
+            for task in request["tasks"]:
+                self.assertEqual(task["input_type"], "synthetic")
+                self.assertNotIn("input_value", task)
+                self.assertNotIn("input_observation_id", task)
+
+    def test_ifogsim2_workspace_accepts_101_synthetic_tasks(self):
+        saved = self._save_ifog_topology()
+        runner = StubRunner()
+        self.lab.ifogsim2_runner = runner
+        response = self.client.post(
+            "/api/ifogsim2/experiments",
+            json={
+                "topology_id": saved["topology_id"],
+                "algorithms": ["least_loaded"],
+                "workload_mode": "synthetic",
+                "task_count": 101,
+                "synthetic_profile": "balanced",
+                "infeasible_task_percentage": 0,
+                "repetitions": 1,
+                "random_seed": 456,
+            },
+        )
+
+        self.assertEqual(response.status_code, 201, response.get_json())
+        experiment = response.get_json()["experiment"]
+        run = experiment["results"]["runs"][0]
+        self.assertEqual(run["task_count"], 101)
+        self.assertEqual(len(run["task_outcomes"]), 101)
+        self.assertEqual(len(runner.requests[0]["tasks"]), 101)
 
     def test_engine_field_defaults_to_python_and_rejects_invalid_values(self):
         response = self.client.post(
@@ -720,6 +841,40 @@ class IFogSim2VirtualFogIntegrationTests(unittest.TestCase):
         self.assertIn("insufficient", outcome["error"])
         self.assertEqual(run["rejected_task_count"], 1)
         self.assertEqual(run["completed_task_count"], 0)
+        self.assertEqual(run["submitted_task_count"], 1)
+
+    def test_ifogsim2_accepts_more_than_100_tasks(self):
+        self.lab.ifogsim2_runner = StubRunner()
+        tasks = []
+        for index in range(101):
+            task = dict(self.task)
+            task["task_id"] = f"over-limit-task-{index + 1}"
+            task["resource_estimate"] = {
+                **self.task["resource_estimate"],
+                "cpu_cores": 0.001,
+                "memory_mb": 1,
+                "storage_mb": 1,
+                "network_payload_mb": 0,
+            }
+            tasks.append(task)
+
+        experiment = self.lab.run_experiment(
+            task_ids=[task["task_id"] for task in tasks],
+            algorithms=["least_loaded"],
+            repetitions=1,
+            selected_node_ids=[node["node_id"] for node in self.nodes],
+            random_seed=321,
+            engine="ifogsim2",
+            _canonical_tasks=tasks,
+            _canonical_nodes=self.nodes,
+            _persist=False,
+        )
+
+        run = experiment["results"]["runs"][0]
+        self.assertEqual(run["task_count"], 101)
+        self.assertEqual(len(run["task_outcomes"]), 101)
+        self.assertEqual(run["accepted_task_count"], 101)
+        self.assertEqual(run["submitted_task_count"], 101)
 
     def test_cloud_node_selection_and_connected_topology(self):
         cloud_nodes = self.lab.generate_nodes(
@@ -766,6 +921,9 @@ class IFogSim2VirtualFogIntegrationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.get_json())
         experiment = response.get_json()["experiment"]
         self.assertEqual(runner.requests, [])
+        self.assertEqual(
+            experiment["results"]["runs"][0]["submitted_task_count"], 0
+        )
         outcome = experiment["results"]["runs"][0]["task_outcomes"][0]
         self.assertEqual(outcome["status"], "REJECTED")
         self.assertEqual(
@@ -828,6 +986,35 @@ class IFogSim2VirtualFogIntegrationTests(unittest.TestCase):
             {"COMPLETE", "INCOMPLETE"},
         )
         self.assertIsInstance(run["host_java_process_duration_ms"], (int, float))
+        metrics = run["simulated_metrics"]
+        availability = run["metric_availability"]
+        self.assertGreater(
+            metrics["simulated_clock_duration_seconds"],
+            0,
+            {
+                "metrics": metrics,
+                "availability": availability,
+                "simulation": run["native_result"]["simulation"],
+            },
+        )
+        self.assertLessEqual(
+            metrics["minimum_task_cpu_execution_ms"],
+            metrics["average_task_cpu_execution_ms"],
+        )
+        self.assertLessEqual(
+            metrics["average_task_cpu_execution_ms"],
+            metrics["maximum_task_cpu_execution_ms"],
+        )
+        self.assertEqual(
+            availability["simulated_clock_duration_seconds"]["unit"], "s"
+        )
+        self.assertEqual(
+            availability["simulated_clock_duration_seconds"]["source"],
+            "IFOGSIM2_SIMULATION",
+        )
+        self.assertEqual(
+            availability["network_usage_byte_seconds"]["unit"], "byte_seconds"
+        )
 
 
 class StubRunner:

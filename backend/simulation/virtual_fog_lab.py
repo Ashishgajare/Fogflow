@@ -32,6 +32,7 @@ from simulation.scheduler import (
     SchedulerState,
     choose_candidate,
     eligible_candidates,
+    resource_ineligibility_reason,
     validate_weights,
 )
 from task_handlers import execute_allowed_task
@@ -705,7 +706,7 @@ class VirtualFogLab:
             raise ProviderError("virtual_fog_lab", "One or more selected virtual tasks were not found.", 404)
         if not tasks:
             raise ProviderError("virtual_fog_lab", "Generate virtual tasks from stored OpenAQ observations before running an experiment.", 409)
-        task_limit = 500 if _benchmark_mode else 100
+        task_limit = 500 if _benchmark_mode or engine == "ifogsim2" else 100
         if len(tasks) > task_limit:
             raise ProviderError(
                 "virtual_fog_lab",
@@ -716,7 +717,7 @@ class VirtualFogLab:
             requirements = {}
         if not isinstance(requirements, dict) or set(requirements) - {
             "cpu_cores", "memory_mb", "storage_mb", "network_payload_mb",
-            "network_bandwidth_mbps", "deadline_seconds",
+                "network_bandwidth_mbps", "deadline_seconds",
         }:
             raise ProviderError("virtual_fog_lab", "requirements contains unsupported fields.", 400)
         normalized_requirements = {
@@ -999,6 +1000,35 @@ class VirtualFogLab:
             ),
         }
 
+    @staticmethod
+    def _rejection_reasons(
+        eligibility: dict[str, dict[str, Any]],
+    ) -> list[str]:
+        reasons = {detail["reason"] for detail in eligibility.values()}
+        if not reasons or reasons == {"node is offline"}:
+            return ["No eligible connected node"]
+
+        labels = []
+        for reason in sorted(reasons):
+            lowered = reason.lower()
+            if "cpu" in lowered or "capacity exceeded" in lowered:
+                label = "Insufficient CPU"
+            elif "ram" in lowered:
+                label = "Insufficient RAM"
+            elif "storage" in lowered:
+                label = "Insufficient storage"
+            elif "bandwidth" in lowered:
+                label = "Insufficient bandwidth"
+            elif "deadline" in lowered:
+                label = "Deadline constraint"
+            elif "offline" in lowered:
+                label = "No eligible connected node"
+            else:
+                label = reason
+            if label not in labels:
+                labels.append(label)
+        return labels
+
     def _select_adaptive_algorithm(
         self,
         *,
@@ -1238,7 +1268,8 @@ class VirtualFogLab:
                         "network_payload_mb", task_estimate["network_payload_mb"]
                     ),
                     "network_bandwidth_mbps": requirements.get(
-                        "network_bandwidth_mbps", 0.0
+                        "network_bandwidth_mbps",
+                        task_estimate.get("network_bandwidth_mbps", 0.0),
                     ),
                 }
                 deadline = requirements.get("deadline_seconds")
@@ -1266,21 +1297,9 @@ class VirtualFogLab:
                     config = record["config"]
                     reserved = record["reservations"]
                     available = self._available_resources(config, reserved)
-                    reason = None
-                    if not available["online"]:
-                        reason = "node is offline"
-                    elif available["cpu_available_cores"] < task_requirements["cpu_cores"]:
-                        reason = "insufficient available CPU capacity"
-                    elif available["ram_available_mb"] < task_requirements["memory_mb"]:
-                        reason = "insufficient available RAM"
-                    elif available["storage_available_mb"] < task_requirements["storage_mb"]:
-                        reason = "insufficient available storage"
-                    elif task_requirements["network_payload_mb"] > 0 and (
-                        available["bandwidth_available_mbps"] <= 0
-                    ):
-                        reason = "no available network bandwidth for required payload"
-                    elif available["bandwidth_available_mbps"] < task_requirements["network_bandwidth_mbps"]:
-                        reason = "insufficient available network bandwidth"
+                    reason = resource_ineligibility_reason(
+                        task_requirements, available
+                    )
                     eligibility[record["node_id"]] = {
                         "eligible": reason is None,
                         "reason": reason or "eligible",
@@ -1369,10 +1388,13 @@ class VirtualFogLab:
                 overheads.append(overhead_ms)
 
                 if selection is None:
+                    rejection_reasons = self._rejection_reasons(eligibility)
                     outcomes_by_task[source_task["task_id"]] = {
                         "task_id": source_task["task_id"],
                         "status": "REJECTED",
                         "accepted": False,
+                        "rejection_reasons": rejection_reasons,
+                        "rejection_reason": "; ".join(rejection_reasons),
                         "assigned_node_id": None,
                         "processing_duration_ms": None,
                         "scheduling_overhead_ms": overhead_ms,
@@ -1481,6 +1503,8 @@ class VirtualFogLab:
                         "task_id": source_task["task_id"],
                         "status": "PLANNED",
                         "accepted": True,
+                        "rejection_reasons": [],
+                        "rejection_reason": None,
                         "assigned_node_id": chosen["node_id"],
                         "processing_duration_ms": None,
                         "scheduling_overhead_ms": item["overhead_ms"],
@@ -1578,6 +1602,8 @@ class VirtualFogLab:
                             "FAILED" if execution["error"] is not None else "COMPLETED"
                         ),
                         "accepted": True,
+                        "rejection_reasons": [],
+                        "rejection_reason": None,
                         "assigned_node_id": chosen["node_id"],
                         "processing_started_at": execution["started_at"],
                         "processing_completed_at": execution["completed_at"],
@@ -1630,6 +1656,16 @@ class VirtualFogLab:
         completed = sum(outcome["status"] == "COMPLETED" for outcome in outcomes)
         failed = sum(outcome["status"] == "FAILED" for outcome in outcomes)
         rejected = sum(outcome["status"] == "REJECTED" for outcome in outcomes)
+        pending = sum(
+            outcome["status"] in {"PENDING", "NOT_SIMULATED"}
+            for outcome in outcomes
+        )
+        rejection_reason_counts: dict[str, int] = {}
+        for outcome in outcomes:
+            for reason in set(outcome.get("rejection_reasons", [])):
+                rejection_reason_counts[reason] = (
+                    rejection_reason_counts.get(reason, 0) + 1
+                )
         cpu_samples = [
             value for total in node_totals.values() for value in total["cpu"]
         ]
@@ -1648,6 +1684,12 @@ class VirtualFogLab:
             "completed_task_count": completed,
             "failed_task_count": failed,
             "rejected_task_count": rejected,
+            "pending_task_count": pending,
+            "acceptance_rate_percent": accepted / len(tasks) * 100 if tasks else 0.0,
+            "rejection_rate_percent": rejected / len(tasks) * 100 if tasks else 0.0,
+            "completion_rate_percent": completed / len(tasks) * 100 if tasks else 0.0,
+            "failure_rate_percent": failed / len(tasks) * 100 if tasks else 0.0,
+            "rejection_reason_counts": rejection_reason_counts,
             "average_scheduling_overhead_ms": (
                 statistics.fmean(overheads) if overheads else None
             ),
@@ -1936,6 +1978,17 @@ class VirtualFogLab:
         rejected = sum(run["rejected_task_count"] for run in selected)
         task_count = sum(run["task_count"] for run in selected)
         accepted = sum(run["accepted_task_count"] for run in selected)
+        failed = sum(run["failed_task_count"] for run in selected)
+        pending = sum(run.get("pending_task_count", 0) for run in selected)
+        rejection_reason_counts: dict[str, int] = {}
+        for run in selected:
+            for outcome in run.get("task_outcomes", []):
+                if outcome.get("status") != "REJECTED":
+                    continue
+                for reason in set(outcome.get("rejection_reasons", [])):
+                    rejection_reason_counts[reason] = (
+                        rejection_reason_counts.get(reason, 0) + 1
+                    )
         numeric_fields = (
             "average_scheduling_overhead_ms",
             "average_processing_duration_ms",
@@ -1956,6 +2009,20 @@ class VirtualFogLab:
             "completed_task_count": completed,
             "failed_task_count": sum(run["failed_task_count"] for run in selected),
             "rejected_task_count": rejected,
+            "pending_task_count": pending,
+            "acceptance_rate_percent": (
+                accepted / task_count * 100 if task_count else 0.0
+            ),
+            "rejection_rate_percent": (
+                rejected / task_count * 100 if task_count else 0.0
+            ),
+            "completion_rate_percent": (
+                completed / task_count * 100 if task_count else 0.0
+            ),
+            "failure_rate_percent": (
+                failed / task_count * 100 if task_count else 0.0
+            ),
+            "rejection_reason_counts": rejection_reason_counts,
             "success_rate_percent": completed / task_count * 100 if task_count else 0,
             "node_failure_count": sum(run["node_failure_count"] for run in selected),
             "node_recovery_count": sum(run["node_recovery_count"] for run in selected),
@@ -2053,6 +2120,9 @@ class VirtualFogLab:
                             "algorithm_label": summary["algorithm_label"],
                             "repeat_index": run["repeat_index"],
                             "task_id": outcome["task_id"],
+                            "submitted_task_count": run.get(
+                                "submitted_task_count", 0
+                            ),
                             "operation": outcome["operation"],
                             "source_observation_id": outcome["source_observation_id"],
                             "input_observation_ids": json.dumps(
@@ -2061,6 +2131,11 @@ class VirtualFogLab:
                             ),
                             "status": outcome["status"],
                             "accepted": outcome["accepted"],
+                            "rejection_reason": outcome.get("rejection_reason"),
+                            "rejection_reasons": json.dumps(
+                                outcome.get("rejection_reasons", []),
+                                sort_keys=True,
+                            ),
                             "assigned_node_id": outcome["assigned_node_id"],
                             "resource_requirements": json.dumps(
                                 outcome.get("resource_requirements", {}),
@@ -2105,6 +2180,15 @@ class VirtualFogLab:
                             "simulated_cpu_execution_ms": outcome.get(
                                 "simulated_cpu_execution_ms"
                             ),
+                            "minimum_task_cpu_execution_ms": run.get(
+                                "simulated_metrics", {}
+                            ).get("minimum_task_cpu_execution_ms"),
+                            "maximum_task_cpu_execution_ms": run.get(
+                                "simulated_metrics", {}
+                            ).get("maximum_task_cpu_execution_ms"),
+                            "simulated_clock_duration_seconds": run.get(
+                                "simulated_metrics", {}
+                            ).get("simulated_clock_duration_seconds"),
                             "simulated_makespan_ms": run.get(
                                 "simulated_metrics", {}
                             ).get("simulated_makespan_ms"),
@@ -2129,6 +2213,12 @@ class VirtualFogLab:
                             "execution_cost_status": run.get(
                                 "metric_availability", {}
                             ).get("simulated_execution_cost", {}).get("status"),
+                            "ifogsim2_device_metrics": json.dumps(
+                                (run.get("native_result") or {}).get(
+                                    "node_metrics", []
+                                ),
+                                sort_keys=True,
+                            ),
                             "host_java_process_duration_ms": run.get(
                                 "host_java_process_duration_ms"
                             ),

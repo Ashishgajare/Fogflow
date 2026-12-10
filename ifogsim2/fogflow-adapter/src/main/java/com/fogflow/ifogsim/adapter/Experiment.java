@@ -209,8 +209,8 @@ final class Experiment {
         List<TaskSpec> tasks = new ArrayList<>();
         Set<String> taskIds = new HashSet<>();
         JSONArray taskArray = array(root.get("tasks"), "tasks");
-        if (taskArray.isEmpty() || taskArray.size() > 100) {
-            throw invalid("tasks must contain between 1 and 100 entries.");
+        if (taskArray.isEmpty() || taskArray.size() > 500) {
+            throw invalid("tasks must contain between 1 and 500 entries.");
         }
         for (int index = 0; index < taskArray.size(); index++) {
             String path = "tasks[" + index + "]";

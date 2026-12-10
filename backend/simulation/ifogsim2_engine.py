@@ -548,7 +548,28 @@ def build_task_spec(
             }
         )
     else:
-        adapter_task["synthetic_workload"] = copy.deepcopy(synthetic)
+        adapter_descriptor = {
+            key: copy.deepcopy(synthetic[key])
+            for key in (
+                "label",
+                "profile",
+                "task_index",
+                "random_seed",
+                "calibration_status",
+                "sensor_observation_included",
+            )
+        }
+        adapter_descriptor["resource_estimate"] = {
+            key: copy.deepcopy(synthetic["resource_estimate"][key])
+            for key in (
+                "cpu_cores",
+                "memory_mb",
+                "storage_mb",
+                "network_payload_mb",
+                "estimated_processing_ms",
+            )
+        }
+        adapter_task["synthetic_workload"] = adapter_descriptor
     metadata = {
         "task_id": task["task_id"],
         "workload_mode": (
@@ -885,11 +906,21 @@ def run_ifogsim2_experiment(
                         if status == "REJECTED"
                         else "IFOGSIM2_SIMULATION"
                     )
+                rejection_reasons = list(
+                    planned.get("rejection_reasons", [])
+                )
+                if status == "REJECTED" and not rejection_reasons and task_error:
+                    rejection_reasons = [task_error]
                 task_outcomes.append(
                     {
                         "task_id": task["task_id"],
                         "status": status,
                         "accepted": accepted,
+                        "rejection_reason": (
+                            planned.get("rejection_reason")
+                            or (task_error if status == "REJECTED" else None)
+                        ),
+                        "rejection_reasons": rejection_reasons,
                         "admission_phase": admission_phase,
                         "selected_node_id": planned["assigned_node_id"],
                         "assigned_node_id": (
@@ -971,9 +1002,20 @@ def run_ifogsim2_experiment(
             rejected_count = sum(
                 outcome["status"] == "REJECTED" for outcome in task_outcomes
             )
-            timed_out_count = sum(
-                outcome["status"] == "TIMED_OUT" for outcome in task_outcomes
+            failed_count = sum(
+                outcome["status"] in {"FAILED", "TIMED_OUT"}
+                for outcome in task_outcomes
             )
+            pending_count = sum(
+                outcome["status"] in {"PENDING", "NOT_SIMULATED"}
+                for outcome in task_outcomes
+            )
+            rejection_reason_counts: dict[str, int] = {}
+            for outcome in task_outcomes:
+                for reason in set(outcome.get("rejection_reasons", [])):
+                    rejection_reason_counts[reason] = (
+                        rejection_reason_counts.get(reason, 0) + 1
+                    )
             simulated_makespan = metric_values["simulated_makespan_ms"]
             throughput = (
                 completed_count / (simulated_makespan / 1000.0)
@@ -998,11 +1040,30 @@ def run_ifogsim2_experiment(
                 "admission_model": ADMISSION_MODEL,
                 "placement_source": PLACEMENT_SOURCE,
                 "task_count": len(tasks),
+                "submitted_task_count": (
+                    len(submitted_request["tasks"])
+                    if submitted_request is not None
+                    else 0
+                ),
                 "accepted_task_count": accepted_count,
                 "successful_task_count": completed_count,
                 "completed_task_count": completed_count,
-                "failed_task_count": timed_out_count,
+                "failed_task_count": failed_count,
                 "rejected_task_count": rejected_count,
+                "pending_task_count": pending_count,
+                "acceptance_rate_percent": (
+                    accepted_count / len(tasks) * 100 if tasks else 0.0
+                ),
+                "rejection_rate_percent": (
+                    rejected_count / len(tasks) * 100 if tasks else 0.0
+                ),
+                "completion_rate_percent": (
+                    completed_count / len(tasks) * 100 if tasks else 0.0
+                ),
+                "failure_rate_percent": (
+                    failed_count / len(tasks) * 100 if tasks else 0.0
+                ),
+                "rejection_reason_counts": rejection_reason_counts,
                 "average_scheduling_overhead_ms": scheduler_run[
                     "average_scheduling_overhead_ms"
                 ],
@@ -1130,6 +1191,9 @@ def _normalized_metrics(
     metric_names = (
         "average_loop_delay_ms",
         "average_task_cpu_execution_ms",
+        "minimum_task_cpu_execution_ms",
+        "maximum_task_cpu_execution_ms",
+        "simulated_clock_duration_seconds",
         "simulated_makespan_ms",
         "simulated_energy_joules",
         "simulated_execution_cost",
@@ -1190,6 +1254,15 @@ def _summarize_ifogsim2(
     completed = sum(run["completed_task_count"] for run in selected)
     rejected = sum(run["rejected_task_count"] for run in selected)
     accepted = sum(run["accepted_task_count"] for run in selected)
+    completed_count = sum(run["completed_task_count"] for run in selected)
+    failed_count = sum(run["failed_task_count"] for run in selected)
+    pending_count = sum(run.get("pending_task_count", 0) for run in selected)
+    rejection_reason_counts: dict[str, int] = {}
+    for run in selected:
+        for reason, count in run.get("rejection_reason_counts", {}).items():
+            rejection_reason_counts[reason] = (
+                rejection_reason_counts.get(reason, 0) + count
+            )
     fields = (
         "average_scheduling_overhead_ms",
         "host_java_process_duration_ms",
@@ -1203,11 +1276,28 @@ def _summarize_ifogsim2(
             (run["task_count"] for run in selected), default=0
         ),
         "task_count": task_count,
+        "submitted_task_count": sum(
+            run.get("submitted_task_count", 0) for run in selected
+        ),
         "accepted_task_count": accepted,
         "successful_task_count": completed,
         "completed_task_count": completed,
         "failed_task_count": sum(run["failed_task_count"] for run in selected),
         "rejected_task_count": rejected,
+        "pending_task_count": pending_count,
+        "acceptance_rate_percent": (
+            accepted / task_count * 100 if task_count else None
+        ),
+        "rejection_rate_percent": (
+            rejected / task_count * 100 if task_count else None
+        ),
+        "completion_rate_percent": (
+            completed_count / task_count * 100 if task_count else None
+        ),
+        "failure_rate_percent": (
+            failed_count / task_count * 100 if task_count else None
+        ),
+        "rejection_reason_counts": rejection_reason_counts,
         "success_rate_percent": completed / task_count * 100 if task_count else None,
         "node_failure_count": 0,
         "node_recovery_count": 0,
@@ -1238,6 +1328,9 @@ def _summarize_ifogsim2(
     metric_names = (
         "average_loop_delay_ms",
         "average_task_cpu_execution_ms",
+        "minimum_task_cpu_execution_ms",
+        "maximum_task_cpu_execution_ms",
+        "simulated_clock_duration_seconds",
         "simulated_makespan_ms",
         "simulated_energy_joules",
         "simulated_execution_cost",
@@ -1331,9 +1424,15 @@ def _validate_adapter_response(
         "workload_mode"
     ]:
         raise ValueError("Adapter workload mode does not match the request.")
-    if response.get("status") != "completed" or not isinstance(
-        response.get("simulation"), dict
-    ) or response["simulation"].get("executed") is not True:
+    simulation = response.get("simulation")
+    if not isinstance(simulation, dict):
+        raise ValueError("Adapter response is missing simulation status.")
+    status = response.get("status")
+    executed = simulation.get("executed")
+    if not (
+        (status == "completed" and executed is True)
+        or (status == "rejected" and executed is False)
+    ):
         raise ValueError("Adapter did not report an executed simulation.")
     provenance = response.get("provenance")
     if (
@@ -1366,6 +1465,13 @@ def _validate_adapter_response(
         expected_placements
     ):
         raise ValueError("Adapter task and placement IDs differ from the request.")
+    if status == "rejected" and any(
+        task.get("status") != "REJECTED" or task.get("accepted") is not False
+        for task in tasks_by_id.values()
+    ):
+        raise ValueError(
+            "Adapter reported an unexecuted rejected run containing non-rejected tasks."
+        )
     for task_id, expected in expected_placements.items():
         task = tasks_by_id[task_id]
         placement = placements_by_id[task_id]
